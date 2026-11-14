@@ -62,6 +62,13 @@ static uint32_t s_rx_500_ms, s_rx_501_ms, s_rx_5f0_ms;   // 最後一次收到�
 static bool     s_rx_500_seen, s_rx_501_seen, s_rx_5f0_seen;
 static uint32_t s_tx_508, s_tx_509, s_tx_5f8, s_tx_fail;
 
+// 規範 12.5 的 CAN 看門狗（2026-11-09）：本次 session 收過車端任一訊框（0x500/0x501/0x5F0）後，
+// 超過 VEH_CAN_LOST_MS 沒再收到 → inputs.vehicle_can_lost。session 從 IDLE→PARAM_EXCHANGE 起算，
+// 在第一幀之前不算異常（規範：首次收到之後才計）。上面的 s_rx_*_seen 是開機以來的，不能拿來用。
+#define VEH_CAN_LOST_MS 1000u
+static bool     s_veh_rx_seen;      // 本次 session 收過車端訊框
+static uint32_t s_veh_rx_ms;        // 最後一次收到的時間
+
 #define AGE_NEVER 0xFFFFFFFFu
 static uint32_t age_of(bool seen, uint32_t last_ms, uint32_t now_ms)
 {
@@ -244,9 +251,13 @@ static void drain_can_rx_queue(tes_sm_inputs_t *in, uint32_t now_ms)
             in->vehicle_emergency = (s_last_5f0.error_request_flags & 0x01) != 0;
             s_rx_5f0++; s_rx_5f0_ms = now_ms; s_rx_5f0_seen = true;
             break;
-        default: break;
+        default: continue;
         }
+        s_veh_rx_seen = true;           // 只有上面三個車端 ID 會走到這裡
+        s_veh_rx_ms   = now_ms;
     }
+    in->vehicle_can_lost = s_veh_rx_seen && s_sm.state != TES_STATE_IDLE &&
+                           (uint32_t)(now_ms - s_veh_rx_ms) > VEH_CAN_LOST_MS;
 }
 
 // CAN 送出失敗（TX queue 滿、bus-off）以前是完全靜默的。
@@ -567,10 +578,20 @@ void task_tes_sm(void *arg)
                      (unsigned)snap.fault_source);
             s_last_state = curr;
 
+            // Session 結束回到 IDLE 也清掉車端資料（2026-11-09，模擬器抓到）：IDLE 的 auto_start
+            // 拿 0x500 bit0 的 0→1 邊緣當「車子要充電」，留著上一輪最後那幀（許可=1）的話，
+            // 待機鎖一解除就被當成新的邊緣 —— 按 STOP 或拔槍後 10 ms 就自己重新開始，槍沒插也一樣。
+            // 清掉之後，只有車子真的再送一幀許可=1 才算
+            if (curr == TES_STATE_IDLE && prev != TES_STATE_IDLE) {
+                memset(&inputs.vehicle_status, 0, sizeof(inputs.vehicle_status));
+                memset(&inputs.vehicle_params, 0, sizeof(inputs.vehicle_params));
+            }
+
             // Clear stale CAN data from IDLE auto-start broadcast period on session start
             if (curr == TES_STATE_PARAM_EXCHANGE && prev == TES_STATE_IDLE) {
                 memset(&inputs.vehicle_status, 0, sizeof(inputs.vehicle_status));
                 memset(&inputs.vehicle_params, 0, sizeof(inputs.vehicle_params));
+                s_veh_rx_seen = false;   // CAN 看門狗從這一輪的第一幀起算
 
                 // Trace session 從 PARAM_EXCHANGE 起算（不是 CHARGING）——
                 // 握手階段正是故障最常發生的地方，Log 必須涵蓋它。

@@ -18,6 +18,10 @@ typedef struct {
     tes_vehicle_status_t    vehicle_status;
     tes_vehicle_params_t    vehicle_params;
     bool                    vehicle_emergency;  // H'5F0 bit0
+    // 車端 CAN 受信異常（TES-0D-02-01 12.5）：本次 session 收過車端訊框之後，
+    // 超過 1 秒沒有任何 0x500/0x501/0x5F0。由 task_tes_sm 判斷（它知道收到的時間），
+    // 待機時一律 false。true 時狀態機不再相信最後一幀 0x500。
+    bool                    vehicle_can_lost;
 
     // 來自 ADC / PSU（由 hal_poll_task 更新後傳入）
     float    cp_voltage;            // V，ADS1115 量測
@@ -133,6 +137,11 @@ typedef struct {
 
     // 緊急停止來源追蹤
     bool emergency_hw_triggered;   // true=硬體按鈕，false=車端 0x5F0
+    // 上一個 session 回到 IDLE 的時刻（0 = 開機後還沒有）。session 結束後 POST_SESSION_5F0_MS 內
+    // 車端 0x5F0 不當緊急停止（iE125 每次結束都會送），見 tes_sm_tick
+    uint32_t     session_end_ms;
+    tes_state_t  prev_tick_state;
+    bool         ending_relay_open;  // ENDING 中主繼電器已經斷了（電流降到 1 A 以下或等滿 0.5 s），不再閉合
 
     // 故障自動復歸逾時（enter_fault 設預設值，特定情況可覆寫）
     uint32_t   fault_timeout_ms;

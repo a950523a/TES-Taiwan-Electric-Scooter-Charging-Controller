@@ -18,6 +18,14 @@
 
 // CAN 週期發送間隔（協議要求 100ms ± 10ms）
 #define PERIODIC_SEND_MS    100u
+
+// session 回到 IDLE 後，這段時間內車端 0x5F0 不當緊急停止（iE125 每次結束都會送；規範給車端
+// 0.5–10 s 結束 CAN 通訊，再留一點餘裕）
+#define POST_SESSION_5F0_MS 15000u
+
+// ENDING：電源可命令時，主繼電器等電流降到這以下再斷，最多等這麼久
+#define ENDING_RELAY_I_A       1.0f
+#define ENDING_RELAY_WAIT_MS   500u
 // 硬過電流：實測超過最大電流 1.5 A 持續 1 秒 → FAULT。只在電源不能被命令時判斷
 #define OC_HARD_MARGIN_01A   15u
 #define OC_HARD_MS         1000u
@@ -94,8 +102,18 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
     // 緊急停止：最高優先，任何狀態都處理
     // 車端 0x5F0 在 IDLE 充電完成後忽略，防止自動恢復後立刻重入
     {
+        // FAULT 中也不理車端 0x5F0（2026-11-09，模擬器抓到）：輸出已經全關，而 iE125 在 session
+        // 結束後照例會送 0x5F0 —— 把故障升級成「車端緊急停止」只會蓋掉真正的故障原因（例如
+        // CAN 中斷），使用者看到的是錯的。硬體緊急按鈕不受影響
+        // 結束後的 0x5F0 也用時間擋（2026-11-09，模擬器抓到）：原本只靠 charge_complete_latched，
+        // 但車子結束時照規範會先把 CP 放掉，CP OFF 兩次就解除鎖存 —— 鎖存比 iE125 的 0x5F0 先消失，
+        // 那幀就變成真的緊急停止：切 VP、5 秒後復歸、VP 回來車子又醒來 → auto_start 又開始一輪
+        bool post_session = sm->state == TES_STATE_IDLE && sm->session_end_ms != 0 &&
+                            in->tick_ms - sm->session_end_ms < POST_SESSION_5F0_MS;
         bool vehicle_emerg = in->vehicle_emergency &&
-                             !(sm->state == TES_STATE_IDLE && sm->charge_complete_latched);
+                             !(sm->state == TES_STATE_IDLE && sm->charge_complete_latched) &&
+                             !post_session &&
+                             sm->state != TES_STATE_FAULT;
         if (in->emergency_requested || vehicle_emerg) {
             if (sm->state != TES_STATE_EMERGENCY) {
                 sm->emergency_hw_triggered = in->emergency_requested;
@@ -104,6 +122,26 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
                                                         : FAULT_SRC_EMERGENCY_VEHICLE,
                                 in->emergency_requested ? 0u : 1u);
             }
+        }
+    }
+
+    // 車端 CAN 受信異常（TES-0D-02-01 12.5，2026-11-09，和基礎款同一套）：
+    // vehicle_status 只是「最後一幀」，CAN 斷了它還在，狀態機會以為車子仍允許充電、
+    // 接觸器仍閉合 —— 握手到充電中會照舊輸出，ENDING 會等一個永遠不會來的
+    // 「接觸器已斷開」直到 10 秒逾時。
+    //   握手～充電中 → 故障（VEHICLE_TIMEOUT，ctx_b 的 0x100 = CAN 中斷，
+    //                  與 PARAM_EXCHANGE 等不到許可的逾時區分；顯示層據此換文字）
+    //   ENDING      → 本來就在停，直接結束，不算故障
+    if (in->vehicle_can_lost) {
+        if (sm->state >= TES_STATE_PARAM_EXCHANGE && sm->state <= TES_STATE_CHARGING) {
+            enter_fault(sm, out, in->tick_ms, FAULT_SRC_VEHICLE_TIMEOUT,
+                        (uint16_t)sm->state, (uint16_t)(0x100u | in->vehicle_status.status_flags));
+        } else if (sm->state == TES_STATE_ENDING) {
+            out->coupler_lock = false;
+            sm->status_508.status_flags &= ~C508_ST_COUPLER_LOCKED;
+            sm->relay_open_delay_ms = 0;
+            sm->state               = TES_STATE_FINALIZE;
+            sm->state_start_ms      = in->tick_ms;
         }
     }
 
@@ -308,15 +346,15 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
                 sm->last_vehicle_voltage_01v = in->vehicle_status.charge_voltage_limit;
         }
 
+        // 車端要 0 A 也要跟（2026-11-09，模擬器抓到）：原本只在 bms_req > 0 時才更新，車子照規範
+        // 結束時先把請求降到 0、等電流 ≤ 1 A 再斷接觸器 —— 電源卻停在上一個值（例如 10 A），
+        // 車子等到逾時就帶載斷開接觸器。ENDING 本來就送 0 A，電源可以接受 0
         if (in->psu_connected) {
             float bms_req = (float)in->vehicle_status.charge_current_cmd / 10.0f;
-            if (bms_req > 0.0f) {
-                float user_limit = (float)in->max_current_01a / 10.0f;
-                float target     = (bms_req < user_limit) ? bms_req : user_limit;
-                sm->last_valid_req_current  = bms_req;
-                out->set_psu_current    = true;
-                out->psu_current_target = target;
-            }
+            float user_limit = (float)in->max_current_01a / 10.0f;
+            if (bms_req > 0.0f) sm->last_valid_req_current = bms_req;
+            out->set_psu_current    = true;
+            out->psu_current_target = (bms_req < user_limit) ? bms_req : user_limit;
         }
 
         run_monitoring(sm, in, out);
@@ -327,7 +365,22 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
             out->set_psu_current    = true;
             out->psu_current_target = 0.0f;
         }
-        out->relay_on = false;
+        // 主繼電器等電流降下來才斷（2026-11-09）：原本進 ENDING 的同一拍就把電源設 0 A 又斷繼電器，
+        // 電源還沒降下來觸點就分開 —— 每次結束都帶載斷開、燒觸點。現在電源可命令時先等實測電流
+        // ≤ ENDING_RELAY_I_A，最多 ENDING_RELAY_WAIT_MS；斷了就不再閉合。旋鈕電源（沒有連線或不能命令）
+        // 等了也不會降，照舊立刻斷
+        {
+            float i_now = in->current_measured ? in->measured_current : in->psu_current;
+            bool  hold  = !sm->ending_relay_open && in->psu_connected && in->psu_commandable &&
+                          i_now > ENDING_RELAY_I_A &&
+                          in->tick_ms - sm->state_start_ms < ENDING_RELAY_WAIT_MS;
+            out->relay_on = hold;
+            if (!hold) sm->ending_relay_open = true;
+        }
+        // auto_start：VP 在結束流程中也保持（2026-11-09，模擬器抓到）。原本 ENDING/FINALIZE 的 VP
+        // 是關的、回到 IDLE 又打開 —— 對車子來說等於拔槍再插，它重新喚醒、重新要求充電，
+        // 充滿的電池也會被一輪接一輪地重新開始。跟 IDLE、FAULT 一樣「VP 常通」
+        out->vp_relay = in->auto_start_enabled && (in->max_current_01a <= 150u);
 
         if (sm->relay_open_delay_ms == 0) {
             sm->relay_open_delay_ms = in->tick_ms;
@@ -388,6 +441,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
 
     case TES_STATE_FINALIZE:
         out->relay_on = false;
+        out->vp_relay = in->auto_start_enabled && (in->max_current_01a <= 150u);   // 見 ENDING
         sm->state     = TES_STATE_IDLE;
         break;
 
@@ -413,6 +467,11 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
 
     // Beta auto_start: update CAN permit edge-detection latch for next tick
     sm->last_can_permit = (in->vehicle_status.status_flags & V500_ST_CHARGE_PERMIT) != 0;
+
+    // 記下 session 回到 IDLE 的時刻（給結束後的 0x5F0 防護用）；tick_ms 剛好是 0 時用 1，0 代表「沒有」
+    if (sm->state == TES_STATE_IDLE && sm->prev_tick_state != TES_STATE_IDLE)
+        sm->session_end_ms = in->tick_ms ? in->tick_ms : 1u;
+    sm->prev_tick_state = sm->state;
 
     // Remote flags 一律只存活一個 tick。
     // 若某狀態沒有消耗它（例如在 IDLE 收到 remote_stop），舊版會永久殘留，
@@ -695,6 +754,7 @@ static void enter_ending(tes_sm_t *sm, tes_sm_outputs_t *out, uint32_t tick_ms, 
     sm->relay_open_delay_ms     = 0;
     sm->state                   = TES_STATE_ENDING;
     sm->state_start_ms          = tick_ms;  // ENDING 的 10s 逃生逾時以此為基準
+    sm->ending_relay_open       = false;    // 主繼電器等電流降下來才斷，見 ENDING
     sm->last_stop_reason        = reason;
     out->set_psu_current        = true;
     out->psu_current_target     = 0.0f;

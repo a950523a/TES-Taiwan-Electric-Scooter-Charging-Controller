@@ -301,6 +301,19 @@ and after RELAY_DELAY our relay, may be closed). Both are `STOP_REASON_USER`; th
 sets `charge_complete_latched` so beta auto-start does not re-fire while CP is still on.
 No history record and no push — the session never reached CHARGING.
 
+**Lost vehicle CAN (TES-0D-02-01 12.5, 2026-11-09, not tested on hardware).** `vehicle_status` is only the
+last 0x500 received, so with the bus gone the SM used to keep believing the vehicle still permitted charging
+— output stayed on until CP dropped or the vehicle opened its contactor, and ENDING waited 10 s for a
+"contactor open" that would never arrive. Now `task_tes_sm` (`drain_can_rx_queue`) sets
+`inputs.vehicle_can_lost` when, after the first 0x500/0x501/0x5F0 of the session (reset on IDLE →
+PARAM_EXCHANGE), none has arrived for `VEH_CAN_LOST_MS` (1 s); never in IDLE. The SM: PARAM_EXCHANGE …
+CHARGING → `FAULT_SRC_VEHICLE_TIMEOUT` with **`fault_ctx_a` = the state (1–3) and `fault_ctx_b` = `0x100 |`
+last 0x500 status**; ENDING → FINALIZE at once (not a fault). The `0x100` tells it apart from the handshake
+timeout (ctx_a = seconds waited, ≥ 15); charge history keeps only ctx_a, so the web/app title uses
+`b & 0x100 || a <= 3`. OLED `Car CAN lost` / 車輛CAN中斷, web `FAULTS[1]` and the app's `faults.ts` say so. Same
+design as the basic model (STM32 repo, simulator-verified there). Host-tested in a throwaway harness (charging
+→ fault, ending → idle, ending without loss unchanged, handshake timeout unchanged, idle ignored).
+
 ### Key Design Decisions vs V2
 
 | V2 Problem | V3 Solution |
@@ -1127,7 +1140,33 @@ before each update for edge detection.
 | Hardware emergency button | No auto-recovery; requires Reset Fault |
 | Vehicle 0x5F0 emergency | 5 s (separate path, unchanged) |
 
-After charge complete: clears `charge_complete_latched` only when CP is OFF for 2 consecutive ticks **and** `last_can_permit` is reset. In FAULT: VP relay stays ON (`out->vp_relay = in->auto_start_enabled`) so vehicle can re-signal after recovery.
+After charge complete: clears `charge_complete_latched` only when CP is OFF for 2 consecutive ticks **and** `last_can_permit` is reset.
+
+**Four auto-start bugs found in the PC simulator and fixed (2026-11-09, private TES-Simulator repo; not tested
+on hardware).** The simulator runs this `tes_sm.c` unchanged against a virtual vehicle that follows the spec's
+vehicle flow (and the iE125's post-charge 0x5F0):
+1. **Endless restart after a completed charge.** ENDING/FINALIZE switched VP off and IDLE switched it back on — to
+   the vehicle that is unplug-and-replug, so it woke and asked again, and CP reading 0 V meanwhile had cleared the
+   latch. A full battery was restarted every few seconds. ENDING and FINALIZE now keep VP on in auto mode, as IDLE
+   and FAULT already did.
+2. **STOP (or unplugging) restarted the charge within 10 ms.** In IDLE the last 0x500 of the session (permit = 1)
+   was still in `inputs.vehicle_status`, so once the latch cleared it counted as a fresh permit edge — even with the
+   gun out (CP 0 V). `task_tes_sm` now clears `vehicle_status`/`vehicle_params` whenever a session returns to IDLE.
+3. **The iE125's post-charge 0x5F0 became a real emergency.** The guard relied on `charge_complete_latched`, but
+   the vehicle releases CP before sending it, which clears the latch first → EMERGENCY → VP off → wake → bug 1.
+   The SM now also ignores vehicle 0x5F0 for `POST_SESSION_5F0_MS` (15 s) after any session returns to IDLE
+   (`session_end_ms`), and in FAULT (outputs are already off; escalating only overwrote the real fault reason).
+4. **(both modes, with a PSU link) the PSU did not follow a 0 A request in CHARGING.** It updated only for
+   `bms_req > 0`, so when the vehicle asked for 0 A to stop, the LianMing stayed at the last value and the vehicle
+   opened its contactor under load after its timeout. It now follows the request down to 0 (ENDING already sent 0 A).
+5. **(both modes) the main relay opened under load at every end.** ENDING set the PSU to 0 A and opened the relay
+   in the same tick. With a commandable PSU it now keeps the relay closed until the measured current (else the PSU's
+   reported current) is ≤ `ENDING_RELAY_I_A` (1 A), at most `ENDING_RELAY_WAIT_MS` (500 ms), and never re-closes it
+   in that ENDING (`ending_relay_open`). A knob PSU (not commandable) cannot be brought down, so its relay still
+   opens at once. Faults and emergencies still open it immediately.
+Left as is, to decide: after a hardware E-stop and Reset Fault in auto mode, the vehicle (which lost VP in
+EMERGENCY) wakes again and charging restarts by itself. A 1.5 s `fault_flags = 0x01` right after CHARGING (the
+suspected beta bug) is absorbed by the existing 2 s grace. In FAULT: VP relay stays ON (`out->vp_relay = in->auto_start_enabled`) so vehicle can re-signal after recovery.
 
 ### Scheduled Charging
 NVS keys: `sched_en`, `sched_start` (minutes from midnight 0-1439), `sched_stop_en`, `sched_stop`. NTP via `pool.ntp.org`, timezone CST-8. Task wakes every 30 s; uses edge-crossing detection on minute window to send `EVT_BUTTON_START`/`EVT_BUTTON_STOP` to `g_btn_event_queue`. Overnight windows (e.g. 23:00–06:00) supported. On first NTP sync: if already in window, fires START immediately. `/status` includes `ntp_synced` + `local_time` (populated by `scheduler_svc_get_time_info()`).
