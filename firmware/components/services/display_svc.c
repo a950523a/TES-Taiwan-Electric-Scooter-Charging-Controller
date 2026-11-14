@@ -640,10 +640,14 @@ static const char *state_name(tes_state_t state)
 // 故障說明。中文一行 10 個字、英文 l1 約 21 字（6x10）、l2 約 25 字（5x8）。
 // 完整說明與處置建議在網頁與 App。
 //   l1 = 發生什麼事，l2 = 該怎麼辦；detail 由 fault_detail() 依 fault_ctx_a/b 組出實際數值（英數）
-static void fault_src_text(uint8_t src, uint16_t ctx_a, const char **l1, const char **l2)
+static void fault_src_text(uint8_t src, uint16_t ctx_a, uint16_t ctx_b, const char **l1, const char **l2)
 {
     switch ((fault_source_t)src) {
     case FAULT_SRC_VEHICLE_TIMEOUT:
+        if (ctx_b & 0x100u) {   // 充電中 CAN 中斷（規範 12.5），不是握手等不到許可
+            *l1 = L("Car CAN lost",       ZH("車輛CAN中斷"));
+            *l2 = L("Check plug / CAN wiring", ZH("檢查充電槍與CAN線")); break;
+        }
         *l1 = L("No CAN permit",      ZH("車輛沒有回應"));
         *l2 = L("Check CAN wiring / plug", ZH("檢查CAN線與充電槍")); break;
     case FAULT_SRC_VOLTAGE_INCOMPAT:
@@ -697,6 +701,11 @@ static void fault_detail(const tes_snapshot_t *s, char *buf, size_t bufsz)
     case FAULT_SRC_VOLTAGE_INCOMPAT:
         snprintf(buf, bufsz, "car %.1fV > max %.1fV", a / 10.0f, b / 10.0f); break;
     case FAULT_SRC_VEHICLE_TIMEOUT:
+        if (b & 0x100u) {
+            static const char *st[] = {"", "handshake", "pre-charge", "charging"};
+            snprintf(buf, bufsz, "no CAN 1s in %s", (a >= 1 && a <= 3) ? st[a] : "session"); break;
+        }
+        snprintf(buf, bufsz, "waited %us  st:0x%02X", (unsigned)a, (unsigned)b); break;
     case FAULT_SRC_CONTACTOR_TIMEOUT:
         snprintf(buf, bufsz, "waited %us  st:0x%02X", (unsigned)a, (unsigned)b); break;
     case FAULT_SRC_PRECHARGE_TIMEOUT:
@@ -747,7 +756,7 @@ static void render_fault(const tes_snapshot_t *snap)
 {
     char buf[24], detail[26];
     const char *l1, *l2;
-    fault_src_text(snap->fault_source, snap->fault_ctx_a, &l1, &l2);
+    fault_src_text(snap->fault_source, snap->fault_ctx_a, snap->fault_ctx_b, &l1, &l2);
     fault_detail(snap, detail, sizeof(detail));
     bool emerg = snap->state == TES_STATE_EMERGENCY;
     snprintf(buf, sizeof(buf), "0x%02X", snap->last_fault_flags);
