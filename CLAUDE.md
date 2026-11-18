@@ -777,7 +777,7 @@ categories plus Save & Exit / Cancel; every setting lives in a category:
 | Page | Items |
 |---|---|
 | 充電 / Charging | Auto Volt, Max Voltage, Max Current, Stop Mode, its target (SOC / Stop V / Timer / Stop E) |
-| 自動化 / Automation | Scheduler, [Beta] Auto |
+| 自動化 / Automation | [Beta] Sched, [Beta] Auto |
 | 螢幕與燈 / Screen & light | Language, Charge anim, Screensaver, Saver style, LuxBeacon |
 | 網路 / Network | WiFi Info, AP pass, `tes-<id>` |
 | 裝置資訊 / Device info | Board, firmware version (About) — the TES's own facts only |
@@ -803,7 +803,7 @@ the on-screen order; `item_page()` maps items to pages.
 | LuxBeacon | ON / OFF | toggle | toggle |
 | WiFi Info | read-only display（連著 WiFi 顯示 `IP:`，只有熱點時 `AP:`） | — | — |
 | AP pass / 熱點密碼 | 自動熱點的 WPA2 密碼（唯讀） | — | — |
-| Scheduler | ON / OFF | toggle | toggle |
+| [Beta] Sched（定時充電，v3.7.0 起標 Beta；OLED 用 `Sched` 縮寫是為了在 128 px 內放得下 `[Beta]`） | ON / OFF | toggle | toggle |
 | [Beta] Auto | ON / OFF | toggle | toggle |
 | Language | 中文 / English（兩種都用本身的語言寫，選錯也認得回去） | toggle | toggle |
 | Charge anim | All / Battery / Arrows / OFF | next / previous | same |
@@ -1168,7 +1168,9 @@ Left as is, to decide: after a hardware E-stop and Reset Fault in auto mode, the
 EMERGENCY) wakes again and charging restarts by itself. A 1.5 s `fault_flags = 0x01` right after CHARGING (the
 suspected beta bug) is absorbed by the existing 2 s grace. In FAULT: VP relay stays ON (`out->vp_relay = in->auto_start_enabled`) so vehicle can re-signal after recovery.
 
-### Scheduled Charging
+### Scheduled Charging — **[Beta] since v3.7.0**
+Marked Beta the same way as Auto (OLED `[Beta]Sched:` / `[Beta]定時充電:`, web badge on the 定時充電 card): no
+real-vehicle verification yet, and in-window start/stop with `EVT_BUTTON_START` has not been exercised on hardware.
 NVS keys: `sched_en`, `sched_start` (minutes from midnight 0-1439), `sched_stop_en`, `sched_stop`. NTP via `pool.ntp.org`, timezone CST-8. Task wakes every 30 s; uses edge-crossing detection on minute window to send `EVT_BUTTON_START`/`EVT_BUTTON_STOP` to `g_btn_event_queue`. Overnight windows (e.g. 23:00–06:00) supported. On first NTP sync: if already in window, fires START immediately. `/status` includes `ntp_synced` + `local_time` (populated by `scheduler_svc_get_time_info()`).
 
 ### Webhook / ntfy Push Notification

@@ -360,7 +360,7 @@ static void item_label(int item, char *buf, size_t bufsz)
         break;
     }
     case MENU_ITEM_SCHEDULER:
-        snprintf(buf, bufsz, "%s%s", L("Scheduler: ", ZH("定時充電: ")),
+        snprintf(buf, bufsz, "%s%s", L("[Beta]Sched: ", ZH("[Beta]定時充電: ")),
                  s_edit_sched_enabled ? L("ON", ZH("開")) : L("OFF", ZH("關")));
         break;
     case MENU_ITEM_AUTO_START:
