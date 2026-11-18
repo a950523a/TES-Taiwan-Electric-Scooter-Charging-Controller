@@ -18,6 +18,10 @@ typedef struct {
     tes_vehicle_status_t    vehicle_status;
     tes_vehicle_params_t    vehicle_params;
     bool                    vehicle_emergency;  // H'5F0 bit0
+    // 車端 CAN 受信異常（TES-0D-02-01 12.5）：本次 session 收過車端訊框之後，
+    // 超過 1 秒沒有任何 0x500/0x501/0x5F0。由 task_tes_sm 判斷（它知道收到的時間），
+    // 待機時一律 false。true 時狀態機不再相信最後一幀 0x500。
+    bool                    vehicle_can_lost;
 
     // 來自 ADC / PSU（由 hal_poll_task 更新後傳入）
     float    cp_voltage;            // V，ADS1115 量測
@@ -29,6 +33,13 @@ typedef struct {
     bool     psu_connected;         // PSU UART 連線狀態
     float    psu_voltage;           // V，PSU 回報
     float    psu_current;           // A，PSU 回報
+    // 實測電流（2026-10-17）：電源節點回報了有效電流（LianMing，或只量電流的量測節點），
+    // 而且 isense_check 沒判定讀值不可信。true 時 0x509、即時顯示、充電量都用 measured_current
+    bool     current_measured;
+    float    measured_current;      // A
+    // 電源能不能被命令（節點接受 SET 電流）。不能命令（旋鈕電源＋量測節點）時才做硬過電流保護：
+    // 可命令的電源電流由我們設定，旋鈕電源只能靠停機
+    bool     psu_commandable;
 
     // 來自 config_svc（每次 tick 更新）
     uint16_t    max_voltage_01v;
@@ -37,6 +48,8 @@ typedef struct {
     stop_mode_t stop_mode;          // 充電停止條件
     uint16_t    stop_voltage_01v;   // 停止電壓（stop_mode=VOLTAGE 時有效）
     uint16_t    charge_timer_min;   // 充電時長上限（stop_mode=TIMER 時有效，分鐘）
+    uint16_t    stop_energy_wh;     // 充入電量目標（stop_mode=ENERGY 時有效，Wh）
+    float       session_energy_wh;  // 本次已充入的電量（Wh，task_tes_sm 累加；沒接 PSU 時是估算值）
 
     // 來自按鈕 / remote（atomic flags，讀後清除）
     bool start_requested;
@@ -124,6 +137,11 @@ typedef struct {
 
     // 緊急停止來源追蹤
     bool emergency_hw_triggered;   // true=硬體按鈕，false=車端 0x5F0
+    // 上一個 session 回到 IDLE 的時刻（0 = 開機後還沒有）。session 結束後 POST_SESSION_5F0_MS 內
+    // 車端 0x5F0 不當緊急停止（iE125 每次結束都會送），見 tes_sm_tick
+    uint32_t     session_end_ms;
+    tes_state_t  prev_tick_state;
+    bool         ending_relay_open;  // ENDING 中主繼電器已經斷了（電流降到 1 A 以下或等滿 0.5 s），不再閉合
 
     // 故障自動復歸逾時（enter_fault 設預設值，特定情況可覆寫）
     uint32_t   fault_timeout_ms;
@@ -137,6 +155,9 @@ typedef struct {
 
     // PSU 連線模式：進入 CHARGING 時快照；true = 有 PSU，斷線須 FAULT；false = PSU-less ADC 模式
     bool       psu_session_connected;
+
+    // 硬過電流：實測超過最大電流 + OC_HARD_MARGIN_01A 開始的時間，0 = 沒超過
+    uint32_t   oc_hard_since;
 } tes_sm_t;
 
 // ─── 公開 API ────────────────────────────────────────────────────────────────

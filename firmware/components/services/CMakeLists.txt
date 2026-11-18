@@ -10,6 +10,7 @@ idf_component_register(
         "live_progress.c"
         "boot_notice.c"
         "log_svc.c"
+        "energy_month.c"
         "trace_svc.c"
         "mqtt_svc.c"
         "scheduler_svc.c"
@@ -17,6 +18,9 @@ idf_component_register(
         "factory_svc.c"
         "auto_volt.c"
         "restart_svc.c"
+        "isense_check.c"
+        "wifi_list.c"
+        "wifi_plan.c"
     INCLUDE_DIRS
         "include"
     EMBED_TXTFILES
@@ -27,6 +31,7 @@ idf_component_register(
         "web/icon.svg"
         "web/hw.html"
         "web/hw_board_base.svg"
+        "web/i18n.js"
     REQUIRES
         tes_protocol
         tes_sm
@@ -48,4 +53,6 @@ idf_component_register(
         esp_timer
         esp_driver_tsens
         esp_partition
+        bootloader_support
+        esp_rom
 )

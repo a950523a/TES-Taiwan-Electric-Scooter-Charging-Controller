@@ -1,16 +1,21 @@
-﻿#include "globals.h"
+#include "globals.h"
 #include "tes_protocol/tes_sm.h"
 #include "tes_protocol/tes_codec.h"
 #include "tes_protocol/tes_types.h"
 #include "drivers/can_driver.h"
 #include "drivers/psu_driver.h"
 #include "drivers/led_driver.h"
+#include "drivers/adc_driver.h"
 #include "hal/hal_gpio.h"
 #include "services/hwtest_svc.h"
 #include "services/config_svc.h"
 #include "services/event_bus.h"
 #include "services/trace_svc.h"
+#include "services/log_svc.h"
 #include "services/auto_volt.h"
+#include "services/isense_check.h"
+#include "services/ota_svc.h"
+#include "psu_link/psu_link.h"
 #include "platform/platform.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -18,6 +23,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static const char *TAG = "task_tes_sm";
 
@@ -28,10 +34,21 @@ static tes_sm_t  s_sm;
 // Session energy tracking
 static bool     s_session_active        = false;
 static float    s_session_energy_wh     = 0.0f;
+static float    s_session_ah            = 0.0f;   // 本次充入 Ah（2026-10-22），同 energy_wh 的算法
 static uint8_t  s_soc_start             = 0;
 static uint32_t s_session_end_sec       = 0;
 static float    s_session_end_v         = 0.0f; // output voltage the tick we left CHARGING
+static uint32_t s_session_start_epoch   = 0;    // 進入 CHARGING 的 Unix 秒；0 = 當時還沒對時
+static uint32_t s_session_start_up_ms   = 0;    // 同一刻的開機毫秒，之後對到時用來回推
 static bool     s_session_psu_seen      = false; // PSU connected at any tick during session
+static isense_check_t s_isense;                  // 實測電流讀不到的偵測（零初始化 = isense_check_init）
+
+// 實測電流被判定不可信（isense_check 觸發，保持到重開機）。/status 的 isense_suspect，還沒有畫面顯示
+volatile bool g_isense_suspect = false;
+
+// 本次充入 Ah（充電中有效，其他狀態 0）。tes_snapshot_t 在 TES-Protocol 子模組裡、三個 repo 共用，
+// 所以不加欄位，/status、MQTT 直接讀這個（float 32 位元寫入是原子的）
+volatile float g_session_ah = 0.0f;
 
 // CAN diag: last received RX raw values + last sent TX frames
 static tes_vehicle_emergency_t s_last_5f0    = {0};
@@ -44,6 +61,13 @@ static uint32_t s_rx_500, s_rx_501, s_rx_5f0;
 static uint32_t s_rx_500_ms, s_rx_501_ms, s_rx_5f0_ms;   // 最後一次收到的 tick_ms
 static bool     s_rx_500_seen, s_rx_501_seen, s_rx_5f0_seen;
 static uint32_t s_tx_508, s_tx_509, s_tx_5f8, s_tx_fail;
+
+// 規範 12.5 的 CAN 看門狗（2026-11-09）：本次 session 收過車端任一訊框（0x500/0x501/0x5F0）後，
+// 超過 VEH_CAN_LOST_MS 沒再收到 → inputs.vehicle_can_lost。session 從 IDLE→PARAM_EXCHANGE 起算，
+// 在第一幀之前不算異常（規範：首次收到之後才計）。上面的 s_rx_*_seen 是開機以來的，不能拿來用。
+#define VEH_CAN_LOST_MS 1000u
+static bool     s_veh_rx_seen;      // 本次 session 收過車端訊框
+static uint32_t s_veh_rx_ms;        // 最後一次收到的時間
 
 #define AGE_NEVER 0xFFFFFFFFu
 static uint32_t age_of(bool seen, uint32_t last_ms, uint32_t now_ms)
@@ -227,9 +251,13 @@ static void drain_can_rx_queue(tes_sm_inputs_t *in, uint32_t now_ms)
             in->vehicle_emergency = (s_last_5f0.error_request_flags & 0x01) != 0;
             s_rx_5f0++; s_rx_5f0_ms = now_ms; s_rx_5f0_seen = true;
             break;
-        default: break;
+        default: continue;
         }
+        s_veh_rx_seen = true;           // 只有上面三個車端 ID 會走到這裡
+        s_veh_rx_ms   = now_ms;
     }
+    in->vehicle_can_lost = s_veh_rx_seen && s_sm.state != TES_STATE_IDLE &&
+                           (uint32_t)(now_ms - s_veh_rx_ms) > VEH_CAN_LOST_MS;
 }
 
 // CAN 送出失敗（TX queue 滿、bus-off）以前是完全靜默的。
@@ -313,6 +341,18 @@ static void execute_outputs(const tes_sm_outputs_t *out)
     }
 }
 
+// 電源節點能給的電流上限（額定電流、可用功率 ÷ 輸出電壓，psu_driver_current_cap_01a）跟
+// 最大電流設定取小的（2026-10-17）。輸出電壓會跟著電池慢慢爬，上限每 tick 都可能差一點：
+// 差 0.5 A 以上才更新，0x508 的可用電流不會一直抖。節點那邊也會照它量到的電壓再收一次。
+// 沒有 PSU、或節點沒給上限：照舊用設定值 —— 現場所有機器都是這樣
+static uint16_t power_capped_current(uint16_t max_01a, uint16_t max_v_01v, const psu_status_t *psu)
+{
+    static uint16_t s_cap;
+    uint16_t cap = psu_driver_current_cap_01a(psu, max_v_01v);
+    if (cap == 0 || s_cap == 0 || cap + 5 <= s_cap || cap >= s_cap + 5) s_cap = cap;
+    return s_cap && s_cap < max_01a ? s_cap : max_01a;
+}
+
 void task_tes_sm(void *arg)
 {
     (void)arg;
@@ -337,7 +377,8 @@ void task_tes_sm(void *arg)
     // Auto Volt 的待機追蹤：開機時已在 main.c 量過一次，這裡在 IDLE（沒有負載）時
     // 繼續取樣，電源爬得慢或之後才到穩態，Max Voltage 會跟著往上（只往上）。
     static auto_volt_t s_auto_volt;
-    auto_volt_init(&s_auto_volt, AUTO_VOLT_MIN_01V, AUTO_VOLT_MAX_01V, platform_tick_ms());
+    auto_volt_init(&s_auto_volt, AUTO_VOLT_MIN_01V, adc_driver_board()->max_volt_01v,
+                   platform_tick_ms());
 
     TickType_t last_wake = xTaskGetTickCount();
 
@@ -376,16 +417,42 @@ void task_tes_sm(void *arg)
         inputs.psu_voltage   = psu.voltage;
         inputs.psu_current   = psu.current;
 
+        // 實測電流（2026-10-17）：節點宣告會報電流（CAP REPORT_I）而且這一筆有效。
+        // LianMing 與只量電流的量測節點都算；isense_check 判定讀值不可信後就不用（保持到重開機）
+        bool i_reported = psu.connected && psu.caps_known && (psu.caps & PSU_CAP_REPORT_I);
+        bool i_valid    = i_reported && (psu.flags & PSU_ST_I_VALID);
+        if (isense_check_step(&s_isense, i_reported && s_sm.state == TES_STATE_CHARGING,
+                              inputs.vehicle_status.charge_current_cmd,
+                              i_valid ? (int32_t)(psu.current * 1000.0f) : 0, inputs.tick_ms)) {
+            g_isense_suspect = true;
+            ESP_LOGW(TAG, "measured current stays ~0 A while the vehicle asks for %.1f A: "
+                          "check the current sensor wiring / PSU output — ignoring it until reboot",
+                     inputs.vehicle_status.charge_current_cmd / 10.0f);
+        }
+        inputs.current_measured = i_valid && !s_isense.tripped;
+        inputs.measured_current = psu.current;
+        // 可命令 = 節點接受 SET 電流（LianMing）。量測節點不行：硬過電流只對它做
+        inputs.psu_commandable  = psu.connected && psu.caps_known && (psu.caps & PSU_CAP_SET_I);
+
         // 一致性快照：這些值會直接進入 0x508/0x509 廣播給 BMS，
         // 不能出現「新電壓 + 舊電流」這種被 setter 寫到一半的組合。
         config_svc_get_copy(&cfg);
         inputs.max_voltage_01v    = cfg.max_voltage_01v;
-        inputs.max_current_01a    = cfg.max_current_01a;
+        inputs.max_current_01a    = power_capped_current(cfg.max_current_01a, cfg.max_voltage_01v, &psu);
         inputs.target_soc         = cfg.target_soc;
         inputs.stop_mode          = cfg.stop_mode;
         inputs.stop_voltage_01v   = cfg.stop_voltage_01v;
         inputs.charge_timer_min   = cfg.charge_timer_min;
+        inputs.stop_energy_wh     = cfg.stop_energy_wh;
+        inputs.session_energy_wh  = s_session_active ? s_session_energy_wh : 0.0f;
         inputs.auto_start_enabled = cfg.auto_start;
+        // 韌體更新中（線上或上傳，2026-10-27）不開始充電：更新一完成就重開機，會把剛開始的充電硬切掉。
+        // 按鍵、網頁、App、MQTT、排程都是 start_requested，自動開始看 auto_start_enabled，一起擋
+        if (ota_svc_busy()) {
+            if (inputs.start_requested) ESP_LOGW(TAG, "START ignored: firmware update in progress");
+            inputs.start_requested    = false;
+            inputs.auto_start_enabled = false;
+        }
 
         tes_sm_tick(&s_sm, &inputs, &outputs);
         bench_test_override(&inputs, &outputs);
@@ -402,6 +469,10 @@ void task_tes_sm(void *arg)
             if (up) {
                 config_svc_override_voltage(up);   // 下一個 tick 的 get_copy 就會拿到
             }
+            if (s_auto_volt.over_01v != config_svc_volt_over())
+                config_svc_set_volt_over(s_auto_volt.over_01v);
+        } else if (config_svc_volt_over()) {
+            config_svc_set_volt_over(0);            // 關掉 Auto Volt 就不再警告
         }
 
         // Cache last sent TX frames for CAN diag
@@ -416,6 +487,7 @@ void task_tes_sm(void *arg)
 
         tes_snapshot_t snap = tes_sm_get_snapshot(&s_sm);
         snap.energy_wh     = s_session_active ? s_session_energy_wh : 0.0f;
+        g_session_ah       = s_session_active ? s_session_ah : 0.0f;
         snap.psu_connected = psu.connected;
         // CAN diag — RX side
         snap.can.v500_fault        = inputs.vehicle_status.fault_flags;
@@ -473,6 +545,7 @@ void task_tes_sm(void *arg)
         if (snap.state == TES_STATE_CHARGING && s_session_active &&
             snap.output_voltage > 0.0f && snap.output_current > 0.0f) {
             s_session_energy_wh += snap.output_voltage * snap.output_current / 360000.0f;
+            s_session_ah        += snap.output_current / 360000.0f;   // A × 10 ms ÷ 3600 s
             if (psu.connected) s_session_psu_seen = true;
         }
 
@@ -505,10 +578,20 @@ void task_tes_sm(void *arg)
                      (unsigned)snap.fault_source);
             s_last_state = curr;
 
+            // Session 結束回到 IDLE 也清掉車端資料（2026-11-09，模擬器抓到）：IDLE 的 auto_start
+            // 拿 0x500 bit0 的 0→1 邊緣當「車子要充電」，留著上一輪最後那幀（許可=1）的話，
+            // 待機鎖一解除就被當成新的邊緣 —— 按 STOP 或拔槍後 10 ms 就自己重新開始，槍沒插也一樣。
+            // 清掉之後，只有車子真的再送一幀許可=1 才算
+            if (curr == TES_STATE_IDLE && prev != TES_STATE_IDLE) {
+                memset(&inputs.vehicle_status, 0, sizeof(inputs.vehicle_status));
+                memset(&inputs.vehicle_params, 0, sizeof(inputs.vehicle_params));
+            }
+
             // Clear stale CAN data from IDLE auto-start broadcast period on session start
             if (curr == TES_STATE_PARAM_EXCHANGE && prev == TES_STATE_IDLE) {
                 memset(&inputs.vehicle_status, 0, sizeof(inputs.vehicle_status));
                 memset(&inputs.vehicle_params, 0, sizeof(inputs.vehicle_params));
+                s_veh_rx_seen = false;   // CAN 看門狗從這一輪的第一幀起算
 
                 // Trace session 從 PARAM_EXCHANGE 起算（不是 CHARGING）——
                 // 握手階段正是故障最常發生的地方，Log 必須涵蓋它。
@@ -528,8 +611,12 @@ void task_tes_sm(void *arg)
             if (curr == TES_STATE_CHARGING && !s_session_active) {
                 s_session_active    = true;
                 s_session_energy_wh = 0.0f;
+                s_session_ah        = 0.0f;
                 s_soc_start         = snap.soc;
                 s_session_psu_seen  = false;
+                time_t now = time(NULL);
+                s_session_start_epoch = (now > 1600000000) ? (uint32_t)now : 0u;
+                s_session_start_up_ms = inputs.tick_ms;
             }
             // Capture duration + output voltage the tick we leave CHARGING —
             // by the time we reach IDLE the relay is open and both read ~0.
@@ -547,6 +634,13 @@ void task_tes_sm(void *arg)
                 uint8_t reason = snap.stop_reason;
                 float   stop_v = (reason == STOP_REASON_VOLTAGE) ? s_session_end_v : 0.0f;
 
+                // 開始時還沒對時、現在對到了：用經過的時間回推（同一次開機，同一個時基）
+                uint32_t start_epoch = s_session_start_epoch;
+                if (!start_epoch) {
+                    time_t now = time(NULL);
+                    if (now > 1600000000)
+                        start_epoch = (uint32_t)now - (inputs.tick_ms - s_session_start_up_ms) / 1000u;
+                }
                 charge_session_t sess = {
                     .duration_s       = s_session_end_sec,
                     .energy_wh        = s_session_energy_wh,
@@ -562,11 +656,14 @@ void task_tes_sm(void *arg)
                 };
                 charger_event_t sess_evt = { .type = EVT_SESSION_COMPLETE,
                                              .timestamp_ms = inputs.tick_ms };
-                // charge_session_t 目前正好等於 payload 上限。再加欄位的話
-                // 這個 memcpy 會靜默寫過頭，因此在編譯期就擋下來。
-                _Static_assert(sizeof(charge_session_t) <= sizeof(sess_evt.payload),
-                               "charge_session_t exceeds charger_event_t.payload");
-                memcpy(sess_evt.payload, &sess, sizeof(charge_session_t));
+                session_event_t sev = {
+                    .rec = { .s = sess, .start_epoch = start_epoch, .ah = s_session_ah },
+                    .start_uptime_ms = s_session_start_up_ms,
+                };
+                // 再加欄位的話這個 memcpy 會靜默寫過頭，因此在編譯期就擋下來
+                _Static_assert(sizeof(session_event_t) <= sizeof(sess_evt.payload),
+                               "session_event_t exceeds charger_event_t.payload");
+                memcpy(sess_evt.payload, &sev, sizeof sev);
                 event_bus_publish(&sess_evt);
                 s_session_active = false;
             }

@@ -1,4 +1,5 @@
 #include "drivers/psu_driver.h"
+#include "drivers/netlog.h"
 #include "hal/hal_uart.h"
 #include "psu_link/psu_pair.h"
 #include "psu_link/psu_sess.h"
@@ -16,6 +17,8 @@
 #define PSU_ESPNOW_FAIL_LIMIT       3   // 連續 MAC-ACK 失敗 N 次 → 立即標記斷線
 #define PSU_SET_MIN_TICKS          50   //  50 × 10ms = 500ms：同值 SET 最短發送間隔（UART 與 ESP-NOW 共用）
 #define PSU_HELLO_INTERVAL_TICKS  100   // 100 × 10ms = 1s：已連線但還不知道節點能力時，多久問一次
+#define PSU_CHN_INTERVAL_TICKS    500   // 5 s：ESP-NOW 握手完成後多久告訴節點一次我們的頻道（$CHN）
+#define PSU_NET_INTERVAL_TICKS   3000   // 30 s：多久告訴節點一次我們在哪個網路（$NET）
 #define PSU_ESPNOW_RSSI_WARN      -80   // dBm，低於此值印 LOGW
 #define PAIR_LINGER_TICKS         300   // 配對結束後再處理 3 s 的訊息：對方可能還在等最後一則確認
 
@@ -29,6 +32,9 @@ static uint32_t        s_last_valid_ticks = 0;   // 最後一個有效訊框（�
 static uint32_t        s_last_st_ticks    = 0;   // 最後一筆 ST
 static bool            s_have_st          = false;
 static uint32_t        s_last_hello_ticks = 0;
+static uint32_t        s_last_chn_ticks   = 0;
+static uint8_t         s_last_chn         = 0;   // 上次送出的頻道；變了就馬上再送
+static volatile bool   s_radio_busy       = false; // WiFi 掃描／連線中，頻道還沒定（psu_driver_set_radio_busy）
 static psu_transport_t s_transport        = PSU_TRANSPORT_UART;
 
 // s_status 由 task_hal_poll 寫入，由 task_tes_sm / HTTP / display 讀取。
@@ -94,6 +100,15 @@ static uint16_t s_set_seq        = 0;
 
 static const uint8_t BCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
+// ── 節點韌體更新的送出端（psu_fw_tx）：只在 psu_driver_poll() 的任務裡動 ─────────────
+static psu_fw_tx_t       s_fw;
+static volatile bool     s_fw_req, s_fw_cancel;
+static const uint8_t    *s_fw_img;
+static uint32_t          s_fw_size;
+static uint8_t           s_fw_sha[32];
+static char              s_fw_name[PSU_VER_STR_MAX + 1], s_fw_ver[PSU_VER_STR_MAX + 1];
+static volatile psu_fw_progress_t s_fw_prog;
+
 // ── Link state ────────────────────────────────────────────────────────────────
 
 // 斷線時連節點身分一起清掉：下一個連上的可能是另一個節點（或同一個重開機、換過韌體）
@@ -104,6 +119,14 @@ static void link_down(void)
     s_status.voltage    = 0.f;
     s_status.current    = 0.f;
     s_status.caps_known = false;
+    s_status.info_known = false;
+    if (psu_fw_tx_running(&s_fw)) {              // 傳到一半斷線：失敗（節點 30 s 沒收到東西自己會放棄）
+        psu_msg_t dummy;
+        psu_fw_tx_abort(&s_fw, PSU_FW_ABORTED, &dummy);
+        ESP_LOGW(TAG, "node update: link lost");
+    }
+    s_status.pwr_known  = false;
+    s_status.pmax_w     = 0;
     s_status.mode       = PSU_MODE_UNKNOWN;
     s_status.flags      = 0;
     taskEXIT_CRITICAL(&s_status_mux);
@@ -112,7 +135,10 @@ static void link_down(void)
 
 static void link_alive(void)
 {
-    if (!s_status.connected) ESP_LOGI(TAG, "PSU connected");
+    if (!s_status.connected) {
+        ESP_LOGI(TAG, "PSU connected");
+        if (s_transport == PSU_TRANSPORT_ESPNOW) netlog_add(NETLOG_PSU_UP, 0, 0);
+    }
     taskENTER_CRITICAL(&s_status_mux);
     s_status.connected = true;
     taskEXIT_CRITICAL(&s_status_mux);
@@ -169,6 +195,23 @@ static void on_status(const psu_msg_status_t *st)
     s_have_st       = true;
 }
 
+static void on_info(const psu_msg_info_t *inf)
+{
+    bool first = !s_status.info_known;
+    taskENTER_CRITICAL(&s_status_mux);
+    s_status.info_known = true;
+    s_status.hw_rev     = inf->hw_rev;
+    memcpy(s_status.fw_str,   inf->fw,   sizeof s_status.fw_str);
+    memcpy(s_status.boot_str, inf->boot, sizeof s_status.boot_str);
+    s_status.uid_len    = inf->uid_len;
+    memcpy(s_status.uid, inf->uid, sizeof s_status.uid);
+    taskEXIT_CRITICAL(&s_status_mux);
+    if (first) {
+        ESP_LOGI(TAG, "PSU node info: hw=%u fw=%s boot=%s", inf->hw_rev, inf->fw,
+                 inf->boot[0] ? inf->boot : "-");
+    }
+}
+
 static void on_cap(const psu_msg_cap_t *cap)
 {
     bool first = !s_status.caps_known;
@@ -192,6 +235,80 @@ static void on_cap(const psu_msg_cap_t *cap)
         ESP_LOGW(TAG, "PSU node speaks protocol v%u, we speak v%u",
                  cap->proto_ver, PSU_LINK_PROTO_VER);
     }
+}
+
+static void on_power(const psu_msg_power_t *p)
+{
+    bool changed = !s_status.pwr_known || p->pmax_w != s_status.pmax_w;
+    taskENTER_CRITICAL(&s_status_mux);
+    s_status.pwr_known  = true;
+    s_status.ac_vac_dv  = p->vac_dv;
+    s_status.pmax_w     = p->pmax_w;
+    s_status.ac_ilim_da = p->ilim_da;
+    s_status.ac_src     = p->src;
+    taskEXIT_CRITICAL(&s_status_mux);
+    if (changed) {
+        ESP_LOGI(TAG, "PSU power: AC %u.%uV, max %uW, AC limit %u.%uA (src %u)",
+                 p->vac_dv / 10u, p->vac_dv % 10u, p->pmax_w, p->ilim_da / 10u, p->ilim_da % 10u, p->src);
+    }
+}
+
+// 我們現在所在的網路：連著路由器就是那台基地台（BSSID＋SSID），只開熱點就是自己的熱點。
+// 都沒有回 false。ESP-NOW 的頻道跟著它走，節點掃描時就找這個
+static bool current_network(psu_msg_network_t *n)
+{
+    memset(n, 0, sizeof *n);
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        size_t l = strnlen((const char *)ap.ssid, sizeof ap.ssid);
+        if (l < 1 || l > PSU_SSID_MAX) return false;
+        memcpy(n->bssid, ap.bssid, 6);
+        memcpy(n->ssid, ap.ssid, l);
+        n->ssid_len = (uint8_t)l;
+        return true;
+    }
+    wifi_mode_t mode;
+    wifi_config_t c;
+    if (esp_wifi_get_mode(&mode) != ESP_OK || (mode != WIFI_MODE_AP && mode != WIFI_MODE_APSTA) ||
+        esp_wifi_get_config(WIFI_IF_AP, &c) != ESP_OK)
+        return false;
+    size_t l = c.ap.ssid_len ? c.ap.ssid_len : strnlen((const char *)c.ap.ssid, sizeof c.ap.ssid);
+    if (l < 1 || l > PSU_SSID_MAX || esp_wifi_get_mac(WIFI_IF_AP, n->bssid) != ESP_OK) return false;
+    memcpy(n->ssid, c.ap.ssid, l);
+    n->ssid_len = (uint8_t)l;
+    return true;
+}
+
+void psu_driver_set_radio_busy(bool busy)
+{
+    if (s_radio_busy && !busy) s_last_chn = 0;   // 頻道定下來了：下一圈馬上送 $CHN
+    if (s_radio_busy != busy) netlog_add(NETLOG_RADIO_BUSY, busy, 0);
+    s_radio_busy = busy;
+}
+
+uint16_t psu_driver_rated_current_01a(void)
+{
+    taskENTER_CRITICAL(&s_status_mux);
+    uint16_t ca = (s_status.connected && s_status.caps_known) ? s_status.i_max_ca : 0;
+    taskEXIT_CRITICAL(&s_status_mux);
+    return ca / 10u;
+}
+
+uint16_t psu_driver_current_cap_01a(const psu_status_t *s, uint16_t fallback_v_01v)
+{
+    if (!s->connected) return 0;
+    uint32_t cap = UINT32_MAX;
+    if (s->caps_known && s->i_max_ca) cap = s->i_max_ca / 10u;
+    if (s->pwr_known && s->pmax_w) {
+        uint32_t v01 = s->voltage >= 10.0f ? (uint32_t)(s->voltage * 10.0f + 0.5f) : fallback_v_01v;
+        if (v01 >= 100) {
+            uint32_t p = (uint32_t)s->pmax_w * 100u / v01;   // W ÷ V → 0.1 A
+            if (p < cap) cap = p;
+        }
+    }
+    if (cap == UINT32_MAX) return 0;
+    if (cap < 10) cap = 10;          // 至少 1 A：0 在這裡代表「不限」
+    return cap > 65535u ? 65535u : (uint16_t)cap;
 }
 
 static void on_ack(const psu_msg_ack_t *ack)
@@ -236,6 +353,15 @@ static void handle_line(const char *line, size_t len)
     case PSU_MSG_STATUS: link_alive(); on_status(&m.u.status); break;
     case PSU_MSG_CAP:    link_alive(); on_cap(&m.u.cap);       break;
     case PSU_MSG_ACK:    link_alive(); on_ack(&m.u.ack);       break;
+    case PSU_MSG_POWER:  link_alive(); on_power(&m.u.power);   break;
+    case PSU_MSG_INFO:   link_alive(); on_info(&m.u.info);     break;
+    case PSU_MSG_FW_ACK:
+    case PSU_MSG_FW_ABORT: {
+        link_alive();
+        psu_msg_t out;
+        if (psu_fw_tx_on_msg(&s_fw, &m, now_ms(), &out)) send_msg(&out);
+        break;
+    }
     default:             break;   // HELO / SET 是控制板送出的方向，收到就忽略
     }
 }
@@ -483,17 +609,22 @@ static void poll_espnow(void)
     pair_step();
     pair_publish();
 
-    // 握手訊息（SH1 重送、SH3）。在鎖內送：跟 send_msg() 的計數器順序一致
-    if (s_sess_on) {
+    // 握手訊息（SH1 重送、SH3）。在鎖內送：跟 send_msg() 的計數器順序一致。
+    // WiFi 還在掃描／連線時不送：見 psu_driver_set_radio_busy()
+    if (s_sess_on && !s_radio_busy) {
         psu_msg_t m;
         xSemaphoreTake(s_link_lock, portMAX_DELAY);
         while (psu_sess_poll(&s_sess, now_ms(), &m)) send_plain(s_peer_mac, &m);
+        uint32_t hs = s_sess.n_handshakes;
         xSemaphoreGive(s_link_lock);
+        static uint32_t s_hs_logged;
+        if (hs != s_hs_logged) { s_hs_logged = hs; netlog_add(NETLOG_SESS_READY, (int32_t)hs, 0); }
     }
 
     // 連續 MAC-ACK 失敗 → 立即斷線（不等 timeout）
     if (s_has_peer && s_send_fail_streak >= PSU_ESPNOW_FAIL_LIMIT && s_status.connected) {
         link_down();
+        netlog_add(NETLOG_PSU_DOWN, 2, s_send_fail_streak);
         ESP_LOGE(TAG, "ESP-NOW: %u consecutive MAC-ACK failures — PSU disconnected",
                  (unsigned)s_send_fail_streak);
     }
@@ -616,6 +747,58 @@ bool psu_driver_has_peer(void)
     return s_transport == PSU_TRANSPORT_ESPNOW && s_has_peer;
 }
 
+// 節點更新：開始、取消、逾時重送，並更新給其他任務讀的進度
+static void fw_poll(void)
+{
+    psu_msg_t out;
+    if (s_fw_cancel) {
+        s_fw_cancel = false;
+        s_fw_req    = false;
+        if (psu_fw_tx_running(&s_fw)) { psu_fw_tx_abort(&s_fw, PSU_FW_ABORTED, &out); send_msg(&out); }
+    }
+    if (s_fw_req) {
+        s_fw_req = false;
+        if (!s_status.connected || !s_status.caps_known || !(s_status.caps & PSU_CAP_FW_UPDATE)) {
+            memset(&s_fw, 0, sizeof s_fw);
+            s_fw.state  = PSU_FW_TX_FAILED;
+            s_fw.result = PSU_FW_REFUSED;
+        } else {
+            psu_fw_tx_start(&s_fw, s_fw_img, s_fw_size, s_fw_sha, s_fw_name, s_fw_ver, now_ms(), &out);
+            send_msg(&out);
+            ESP_LOGI(TAG, "node update: %s %s, %lu bytes", s_fw_name, s_fw_ver, (unsigned long)s_fw_size);
+        }
+    }
+    if (psu_fw_tx_tick(&s_fw, now_ms(), &out)) send_msg(&out);
+    s_fw_prog.state   = s_fw.state;
+    s_fw_prog.result  = s_fw.result;
+    s_fw_prog.pct     = psu_fw_tx_percent(&s_fw);
+    s_fw_prog.pending = s_fw_req;
+}
+
+esp_err_t psu_driver_fw_start(const uint8_t *img, uint32_t size, const uint8_t sha256[32],
+                              const char *name, const char *ver)
+{
+    if (s_fw_req || psu_fw_tx_running(&s_fw)) return ESP_ERR_INVALID_STATE;
+    s_fw_img  = img;
+    s_fw_size = size;
+    memcpy(s_fw_sha, sha256, 32);
+    strlcpy(s_fw_name, name, sizeof s_fw_name);
+    strlcpy(s_fw_ver, ver, sizeof s_fw_ver);
+    s_fw_prog.pending = true;
+    s_fw_prog.state   = PSU_FW_TX_IDLE;
+    s_fw_req = true;
+    return ESP_OK;
+}
+
+void psu_driver_fw_cancel(void) { s_fw_cancel = true; }
+
+psu_fw_progress_t psu_driver_fw_get(void)
+{
+    psu_fw_progress_t p;
+    p.state = s_fw_prog.state; p.result = s_fw_prog.result; p.pct = s_fw_prog.pct; p.pending = s_fw_prog.pending;
+    return p;
+}
+
 void psu_driver_poll(void)
 {
     s_poll_ticks++;
@@ -632,9 +815,48 @@ void psu_driver_poll(void)
     if (s_status.connected &&
         (s_poll_ticks - s_last_valid_ticks) >= timeout) {
         link_down();
+        if (s_transport == PSU_TRANSPORT_ESPNOW) netlog_add(NETLOG_PSU_DOWN, 1, s_send_fail_streak);
         ESP_LOGW(TAG, "PSU timeout — disconnected (%s, %lums)",
                  s_transport == PSU_TRANSPORT_ESPNOW ? "ESP-NOW" : "UART",
                  (unsigned long)(timeout * 10));
+    }
+
+    fw_poll();
+
+    // ESP-NOW：告訴節點我們在哪個頻道（$CHN，2026-10-18）。節點停在隔壁頻道時，漏過來的封包讓握手
+    // 照樣成功、之後時通時斷，它自己的「連續送不出去才重找」又被偶爾的成功歸零 —— 實機卡過。
+    // 握手完成後每 5 s 送一次，頻道變了（路由器換頻道）就馬上送；它在隔壁頻道也收得到一部分，夠用了
+    if (s_transport == PSU_TRANSPORT_ESPNOW && s_sess_on && !s_radio_busy && psu_sess_ready(&s_sess)) {
+        uint8_t ch = 0;
+        wifi_second_chan_t sc;
+        if (esp_wifi_get_channel(&ch, &sc) == ESP_OK && ch >= 1 && ch <= 14 &&
+            (ch != s_last_chn || (s_poll_ticks - s_last_chn_ticks) >= PSU_CHN_INTERVAL_TICKS)) {
+            s_last_chn_ticks = s_poll_ticks;
+            static uint8_t s_chn_logged;
+            if (ch != s_chn_logged) { s_chn_logged = ch; netlog_add(NETLOG_CHN, ch, 0); }
+            s_last_chn = ch;
+            psu_msg_t m = { .type = PSU_MSG_CHANNEL };
+            m.u.channel.channel = ch;
+            send_msg(&m);
+        }
+    }
+
+    // ESP-NOW：告訴節點我們在哪個網路（$NET，2026-10-26）。節點記下來，下次斷線或開機先掃描一次
+    // WiFi 找那個基地台的頻道、直接切過去，不用一個頻道一個頻道試。變了（換網路、開熱點）或重新握手
+    // 就馬上送，其餘每 30 s 一次
+    if (s_transport == PSU_TRANSPORT_ESPNOW && s_sess_on && !s_radio_busy && psu_sess_ready(&s_sess)) {
+        static psu_msg_network_t s_last_net;
+        static uint32_t s_last_net_ticks, s_net_hs;
+        psu_msg_t m = { .type = PSU_MSG_NETWORK };
+        if (current_network(&m.u.network) &&
+            (memcmp(&m.u.network, &s_last_net, sizeof s_last_net) != 0 ||
+             s_net_hs != s_sess.n_handshakes ||
+             (s_poll_ticks - s_last_net_ticks) >= PSU_NET_INTERVAL_TICKS)) {
+            s_last_net       = m.u.network;
+            s_last_net_ticks = s_poll_ticks;
+            s_net_hs         = s_sess.n_handshakes;
+            send_msg(&m);
+        }
     }
 
     // 節點在說話但還不知道它是什麼 → 問。節點開機時會主動送 CAP，

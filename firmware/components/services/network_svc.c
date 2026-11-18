@@ -21,6 +21,7 @@
 #include "services/network_svc.h"
 #include "services/config_svc.h"
 #include "drivers/psu_driver.h"
+#include "drivers/netlog.h"
 #include "drivers/adc_driver.h"
 #include "services/event_bus.h"
 #include "services/ota_svc.h"
@@ -31,6 +32,9 @@
 #include "services/scheduler_svc.h"
 #include "services/hwtest_svc.h"
 #include "services/factory_svc.h"
+#include "services/wifi_list.h"
+#include "services/wifi_plan.h"
+#include "psu_link/psu_link.h"
 #include "drivers/display_driver.h"
 #include "hal/hal_gpio.h"
 #include "tes_protocol/tes_types.h"
@@ -38,6 +42,7 @@
 #include "esp_heap_caps.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include <time.h>
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_wifi.h"
@@ -68,13 +73,38 @@ extern QueueHandle_t     g_btn_event_queue;
 static httpd_handle_t s_server    = NULL;
 static int            s_httpd_max_sockets;   // /hw.json 回報用
 static bool           s_connected = false;
-static bool           s_ap_mode   = false;
+static bool           s_ap_mode   = false;   // 熱點開著（首次設定、固定熱點，或連不上 WiFi 自動開的）
 static bool           s_mdns_ok   = false;
 static char           s_ip_str[20] = "";   // "" = not yet known
 static char           s_hostname[24] = ""; // "tes-<id>"，唯一
 static char           s_ap_ssid[32]  = ""; // "TES-Charger-<id>"
 
 static bool           s_legacy_svc_ok = false;
+
+// WiFi 管理的狀態（說明在 network_svc_wifi_tick() 那一節）
+static wifi_plan_t       s_plan;
+static SemaphoreHandle_t s_scan_lock;
+static volatile bool     s_mgr_scanning;
+static volatile bool     s_connecting;
+static volatile bool     s_retry_req;
+static volatile bool     s_scan_ready;       // 背景掃描做完了，等 task_network 讀結果
+static volatile int      s_disc_reason = -1; // 上次斷線／連失敗的原因（log 在 tick 印，事件任務堆疊太小）
+static volatile bool     s_disc_was_try;
+static volatile uint32_t s_fail_mask;        // 這一輪連失敗的清單索引
+static int               s_try_idx = -1;
+static char              s_try_ssid[33];
+static char              s_sta_ssid[33];     // 目前連上的
+static bool              s_ap_secure;        // 目前這個熱點有沒有加密
+static bool              s_sta_enabled_boot;
+static bool              s_wifi_started;
+static uint32_t          s_wifi_gen_seen;
+static uint32_t          s_connect_start_ms;
+static bool              s_boot_try_done;    // 開機先直接連上次那組（不先掃描），只試一次
+static uint32_t          s_wifi_attempts;    // 開機以來的連線嘗試次數（/status，診斷用）
+static int               s_wifi_last_reason; // 最近一次斷線／連線失敗的原因碼（wifi_err_reason_t），0 = 沒有
+static esp_err_t         s_wifi_last_err;    // 最近一次 esp_wifi_connect() 的回傳值
+static int  ap_client_count(void);
+static bool wifi_hold(void);
 
 #define LEGACY_HOSTNAME "tes-charger"      // 相容用的別名，見檔頭說明
 #define MDNS_DEV_MARKER "tes-charger"      // mDNS TXT "dev=" 的值，用來辨識本產品
@@ -186,6 +216,8 @@ extern const uint8_t s_manifest_json_start[] asm("_binary_manifest_json_start");
 extern const uint8_t s_manifest_json_end[]   asm("_binary_manifest_json_end");
 extern const uint8_t s_sw_js_start[]        asm("_binary_sw_js_start");
 extern const uint8_t s_sw_js_end[]          asm("_binary_sw_js_end");
+extern const uint8_t s_i18n_js_start[]      asm("_binary_i18n_js_start");
+extern const uint8_t s_i18n_js_end[]        asm("_binary_i18n_js_end");
 extern const uint8_t s_icon_svg_start[]     asm("_binary_icon_svg_start");
 extern const uint8_t s_icon_svg_end[]       asm("_binary_icon_svg_end");
 extern const uint8_t s_hw_html_start[]      asm("_binary_hw_html_start");
@@ -246,6 +278,10 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "current",           snap.output_current);
     cJSON_AddNumberToObject(root, "power_w",           snap.output_voltage * snap.output_current);
     cJSON_AddNumberToObject(root, "energy_wh",         snap.energy_wh);
+    {
+        extern volatile float g_session_ah;
+        cJSON_AddNumberToObject(root, "ah",            g_session_ah);   // 本次充入 Ah（2026-10-22）
+    }
     cJSON_AddBoolToObject  (root, "psu_connected",     snap.psu_connected);
     cJSON_AddNumberToObject(root, "soc",               snap.soc);
     cJSON_AddNumberToObject(root, "target_soc",        snap.target_soc);
@@ -261,6 +297,12 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "stop_reason",       snap.stop_reason);    // stop_reason_t
     cJSON_AddBoolToObject  (root, "wifi_connected",    s_connected);
     cJSON_AddStringToObject(root, "ip",                s_ip_str);
+    cJSON_AddStringToObject(root, "sta_ssid",          s_connected ? s_sta_ssid : "");
+    cJSON_AddBoolToObject  (root, "ap_on",             s_ap_mode);
+    cJSON_AddNumberToObject(root, "ap_clients",        ap_client_count());
+    cJSON_AddNumberToObject(root, "wifi_attempts",     s_wifi_attempts);
+    cJSON_AddNumberToObject(root, "wifi_last_reason",  s_wifi_last_reason);
+    cJSON_AddStringToObject(root, "wifi_last_err",     esp_err_to_name(s_wifi_last_err));
 
     // 裝置識別（多台同網段時用來分辨是哪一台）
     {
@@ -278,6 +320,7 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     const charger_config_t *cfg_snap = config_svc_get();
     cJSON_AddNumberToObject(root, "stop_mode",      (int)cfg_snap->stop_mode);
     cJSON_AddNumberToObject(root, "stop_voltage",   (double)cfg_snap->stop_voltage_01v / 10.0);
+    cJSON_AddNumberToObject(root, "stop_energy",    cfg_snap->stop_energy_wh / 1000.0);   // kWh
     cJSON_AddNumberToObject(root, "charge_timer_min", cfg_snap->charge_timer_min);
 
     // PSU 連線資訊（transport/pairing 來自 config；rssi/fail_streak 來自 driver 即時狀態）
@@ -287,6 +330,46 @@ static esp_err_t handle_get_status(httpd_req_t *req)
         psu_status_t psu_st = psu_driver_get_status();
         cJSON_AddNumberToObject(root, "psu_rssi",        (int)psu_st.rssi);
         cJSON_AddNumberToObject(root, "psu_fail_streak",  (int)psu_st.fail_streak);
+        // 周邊裝置（2026-10-28）：網頁「周邊裝置」卡片、App 系統頁用。陣列：之後的電流節點等其他節點也放這裡。
+        // 版本只在節點送了 INF 時才有（info_known），舊節點只有 CAP 的數字版本 fw_code
+        {
+            cJSON *nodes = cJSON_AddArrayToObject(root, "nodes");
+            if (psu_st.connected && psu_st.caps_known) {
+                cJSON *n = cJSON_CreateObject();
+                cJSON_AddStringToObject(n, "kind", "psu");
+                cJSON_AddStringToObject(n, "link", cfg_snap->psu_transport ? "espnow" : "uart");
+                cJSON_AddNumberToObject(n, "type", psu_st.node_type);
+                cJSON_AddNumberToObject(n, "fw_code", psu_st.fw_ver);
+                cJSON_AddBoolToObject  (n, "info_known", psu_st.info_known);
+                cJSON_AddBoolToObject  (n, "updatable", (psu_st.caps & PSU_CAP_FW_UPDATE) != 0);   // 收 /node/upload
+                if (psu_st.info_known) {
+                    cJSON_AddNumberToObject(n, "hw", psu_st.hw_rev);
+                    cJSON_AddStringToObject(n, "fw", psu_st.fw_str);
+                    cJSON_AddStringToObject(n, "boot", psu_st.boot_str);
+                }
+                cJSON_AddItemToArray(nodes, n);
+            }
+        }
+        // 電流是不是實測的（節點宣告會報電流且有效）、實測讀值是否被判定不可信（2026-10-17；畫面還沒用）
+        {
+            extern volatile bool g_isense_suspect;
+            bool i_reported = psu_st.connected && psu_st.caps_known && (psu_st.caps & PSU_CAP_REPORT_I);
+            cJSON_AddBoolToObject(root, "current_measured", i_reported && !g_isense_suspect);
+            cJSON_AddBoolToObject(root, "isense_suspect",   g_isense_suspect);
+        }
+        // 電源節點回報的 AC 輸入與可用功率（PWR）。沒收到就不放，網頁與 App 看欄位在不在
+        if (psu_st.connected && psu_st.pwr_known) {
+            cJSON_AddNumberToObject(root, "psu_ac_v",       psu_st.ac_vac_dv / 10.0);
+            cJSON_AddNumberToObject(root, "psu_pmax_w",     psu_st.pmax_w);
+            cJSON_AddNumberToObject(root, "psu_ac_limit_a", psu_st.ac_ilim_da / 10.0);
+            cJSON_AddNumberToObject(root, "psu_ac_src",     psu_st.ac_src);
+            // 電源能給的電流上限（額定、功率 ÷ 輸出電壓；跟 task_tes_sm 同一個函式）
+            uint16_t cap = psu_driver_current_cap_01a(&psu_st, cfg_snap->max_voltage_01v);
+            if (cap) {
+                cJSON_AddNumberToObject(root, "psu_power_current", cap / 10.0);
+                cJSON_AddBoolToObject  (root, "psu_power_limited", cap < cfg_snap->max_current_01a);
+            }
+        }
     }
     psu_pair_json(root);   // 配對進度與配對碼：/control 的配對畫面靠它
 
@@ -294,6 +377,18 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     ota_state_t ota_st = ota_svc_get_state();
     cJSON_AddBoolToObject  (root, "ota_running",  ota_st == OTA_STATE_RUNNING);
     cJSON_AddNumberToObject(root, "ota_progress", ota_svc_progress_pct());
+    // 2026-10-27：線上、上傳同一套狀態，網頁、App、OLED 看到的一樣。rebooting = 寫完了、正在重開
+    cJSON_AddStringToObject(root, "ota_state",    ota_svc_state_name(ota_st));
+    cJSON_AddStringToObject(root, "ota_source",   ota_svc_source_name(ota_svc_source()));
+    {   // 節點更新剛結束（60 s 內）："ok" = 節點回報了新版本、"unconfirmed" = 傳完了但沒看到新版本
+        const char *ver;
+        const char *res = ota_svc_node_result(&ver);
+        if (res[0]) {
+            cJSON *o = cJSON_AddObjectToObject(root, "ota_node");
+            cJSON_AddStringToObject(o, "result", res);
+            cJSON_AddStringToObject(o, "ver", ver);
+        }
+    }
     if (ota_st == OTA_STATE_ERROR)
         cJSON_AddStringToObject(root, "ota_error", ota_svc_get_error());
 
@@ -358,6 +453,10 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     // 韌體版本
     const esp_app_desc_t *app = esp_app_get_description();
     cJSON_AddStringToObject(root, "firmware_version", app->version);
+    {   // 另一個分區裡還在的上一版（2026-10-28）：網頁、App 的「回到上一版」按鈕看這個；沒有就不放
+        char prev[40];
+        if (ota_svc_previous(prev, sizeof prev)) cJSON_AddStringToObject(root, "prev_firmware", prev);
+    }
 
     // 硬體版本（開機時由 AIN3 的分壓 ID 辨識）。hw_known=false 表示這份韌體
     // 不認得這塊板、已退回舊板的分壓係數 —— 電壓讀值不可信，要更新韌體。
@@ -371,6 +470,9 @@ static esp_err_t handle_get_status(httpd_req_t *req)
         // hw_id_mismatch = 出廠紀錄和 AIN3 不同 —— 係數照出廠紀錄，但 R36／R37／AIN3 焊點該檢查
         cJSON_AddStringToObject(root, "hw_source",      hw->from_factory ? "factory" : "ain3");
         cJSON_AddNumberToObject(root, "hw_ain3_level",  hw->ain3_level);
+        // Auto Volt 讀到電源比這塊板的上限高 2 V 以上：電源要調低（0 = 沒有）
+        cJSON_AddNumberToObject(root, "voltage_limit",  (double)hw->max_volt_01v / 10.0);
+        cJSON_AddNumberToObject(root, "psu_over_volt",  (double)config_svc_volt_over() / 10.0);
         cJSON_AddBoolToObject  (root, "hw_id_mismatch", hw->id_mismatch);
     }
 
@@ -406,13 +508,34 @@ static esp_err_t handle_get_config(httpd_req_t *req)
     cJSON_AddStringToObject(root, "ap_ssid",        s_ap_ssid);
     cJSON_AddBoolToObject  (root, "auto_voltage",   cfg->auto_voltage);
     cJSON_AddNumberToObject(root, "max_voltage",    (double)cfg->max_voltage_01v / 10.0);
+    // 最大電壓與停止電壓能設到多高（依板子：舊板 110、V1.3 120）。網頁、App 的輸入上限照這個
+    cJSON_AddNumberToObject(root, "voltage_limit",  (double)adc_driver_board()->max_volt_01v / 10.0);
     cJSON_AddNumberToObject(root, "max_current",    (double)cfg->max_current_01a / 10.0);
+    // 最大電流能設到多高：接上會回報額定電流的電源（LianMing 66 A）就是它，否則 100 A
+    {
+        uint16_t r = psu_driver_rated_current_01a();
+        cJSON_AddNumberToObject(root, "current_limit", (r >= 10 && r <= 1000 ? r : 1000) / 10.0);
+    }
     cJSON_AddNumberToObject(root, "target_soc",     cfg->target_soc);
     cJSON_AddNumberToObject(root, "stop_mode",        (int)cfg->stop_mode);
     cJSON_AddNumberToObject(root, "stop_voltage",     (double)cfg->stop_voltage_01v / 10.0);
+    cJSON_AddNumberToObject(root, "stop_energy",      cfg->stop_energy_wh / 1000.0);   // kWh，0.1–20.0
     cJSON_AddNumberToObject(root, "charge_timer_min", cfg->charge_timer_min);
     cJSON_AddStringToObject(root, "wifi_ssid",      cfg->wifi_ssid);
     cJSON_AddBoolToObject  (root, "sta_enabled",    cfg->sta_enabled);
+    // 記住的 WiFi（2026-10-17）：只給 SSID，密碼不出這台
+    {
+        static wifi_list_t wl;   // httpd 只有一個 worker，static 不會被同時用
+        config_svc_wifi_get(&wl);
+        cJSON *nets = cJSON_AddArrayToObject(root, "wifi_nets");
+        for (int i = 0; i < wifi_list_count(&wl); i++)
+            cJSON_AddItemToArray(nets, cJSON_CreateString(wl.e[i].ssid));
+        cJSON_AddNumberToObject(root, "wifi_max", WIFI_LIST_MAX);
+        // 自動熱點的密碼：OLED 也看得到；區網上的人本來就能控制這台，給 App 記下來用
+        char ap_pass[WIFI_PASS_MAX_LEN + 1];
+        config_svc_get_ap_pass(ap_pass);
+        cJSON_AddStringToObject(root, "ap_pass", ap_pass);
+    }
     cJSON_AddBoolToObject  (root, "beacon",         cfg->beacon_unlocked);
     cJSON_AddStringToObject(root, "notify_url",        cfg->notify_url);
     cJSON_AddNumberToObject(root, "push_tokens",       push_svc_count());   // 只給數量，不給 token
@@ -434,6 +557,15 @@ static esp_err_t handle_get_config(httpd_req_t *req)
     }
     cJSON_AddStringToObject(root, "psu_peer_mac",    mac_str);
     cJSON_AddBoolToObject  (root, "psu_pairing",     psu_driver_is_pairing());
+    // OLED：語言（0 中文、1 English）、充電動畫（0 全部、1 電池、2 箭頭、3 關）、
+    // 螢幕保護分鐘（0 關／5／15／30）、樣式（0 烏龜、1 全黑）
+    cJSON_AddNumberToObject(root, "oled_lang",       cfg->oled_lang);
+    cJSON_AddNumberToObject(root, "oled_anim",       cfg->oled_anim);
+    cJSON_AddNumberToObject(root, "ss_min",          cfg->ss_min);
+    cJSON_AddNumberToObject(root, "ss_style",        cfg->ss_style);
+    // 月充電量的電費換算（存在 log_svc，不在 charger_config_t）
+    cJSON_AddNumberToObject(root, "psu_eff",         log_svc_psu_eff_pct());
+    cJSON_AddNumberToObject(root, "kwh_price",       log_svc_kwh_price_c() / 100.0);
 
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -457,11 +589,19 @@ static const httpd_uri_t s_uri_get_config = {
 // ── POST /config ──────────────────────────────────────────────────────────────
 // Partial update: only supplied fields are written to NVS.
 // Accepted fields (all optional):
-//   max_voltage  float V   (40.0–120.0)
+//   max_voltage  float V   (40.0–這塊板的上限：舊板 110、V1.3 120；超過上限的夾到上限)
 //   max_current  float A   (1.0–100.0)
 //   target_soc   int %     (20–100)
 //   wifi_ssid    string
 //   wifi_pass    string
+//   psu_eff      int %   (50–100，月充電量的電費換算，存在 log_svc)
+//   kwh_price    float 元 (0–20，0 = 不換算電費)
+//   stop_mode    int     (0 SOC、1 電壓、2 時間、3 充入電量)
+//   stop_energy  float kWh (0.1–20.0，stop_mode=3 時用)
+//   oled_lang    int     (0 中文、1 English)
+//   oled_anim    int     (充電動畫 0 全部、1 電池、2 箭頭、3 關)
+//   ss_min       int     (螢幕保護分鐘 0 關／5／15／30)
+//   ss_style     int     (0 烏龜、1 全黑)
 //   beacon       bool
 
 static esp_err_t handle_post_config(httpd_req_t *req)
@@ -487,6 +627,7 @@ static esp_err_t handle_post_config(httpd_req_t *req)
     }
 
     const charger_config_t *cur = config_svc_get();
+    const int vmax = adc_driver_board()->max_volt_01v;
     uint16_t new_voltage = cur->max_voltage_01v;
     uint16_t new_current = cur->max_current_01a;
     int8_t   new_soc     = cur->target_soc;
@@ -513,12 +654,18 @@ static esp_err_t handle_post_config(httpd_req_t *req)
     item = cJSON_GetObjectItem(root, "max_voltage");
     if (cJSON_IsNumber(item)) {
         int v = (int)(item->valuedouble * 10.0 + 0.5);
-        if (v >= 400 && v <= 1200) { new_voltage = (uint16_t)v; charging_changed = true; }
+        // 舊 App／舊網頁可能還送 120 V 到舊板：夾到上限，不要整筆丟掉
+        if (v >= 400 && v <= 1200) {
+            new_voltage = (uint16_t)(v > vmax ? vmax : v); charging_changed = true;
+        }
     }
     item = cJSON_GetObjectItem(root, "max_current");
     if (cJSON_IsNumber(item)) {
         int a = (int)(item->valuedouble * 10.0 + 0.5);
-        if (a >= 10 && a <= 1000) { new_current = (uint16_t)a; charging_changed = true; }
+        // 超過電源的額定電流：夾到額定（跟電壓超過板子上限一樣，不整筆丟掉）
+        int amax = psu_driver_rated_current_01a();
+        if (amax < 10 || amax > 1000) amax = 1000;
+        if (a >= 10 && a <= 1000) { new_current = (uint16_t)(a > amax ? amax : a); charging_changed = true; }
     }
     item = cJSON_GetObjectItem(root, "target_soc");
     if (cJSON_IsNumber(item)) {
@@ -533,6 +680,9 @@ static esp_err_t handle_post_config(httpd_req_t *req)
         device_name_changed = true;
     }
 
+    // 舊網頁／舊 App 只有一組 SSID＋密碼：當成「加入（或更新）這一組」。沒帶密碼 = 保留原本的。
+    // 加進清單馬上就會去試，不用重開機
+    bool legacy_pass = false;
     item = cJSON_GetObjectItem(root, "wifi_ssid");
     if (cJSON_IsString(item) && item->valuestring) {
         strncpy(new_ssid, item->valuestring, sizeof(new_ssid) - 1);
@@ -544,14 +694,33 @@ static esp_err_t handle_post_config(httpd_req_t *req)
         strncpy(new_pass, item->valuestring, sizeof(new_pass) - 1);
         new_pass[sizeof(new_pass) - 1] = '\0';
         wifi_changed = true;
+        legacy_pass = true;
     }
-    // STA 開關：切換等同 WiFi 模式變更，要走同一條「需重啟」的回報路徑
+    // {"wifi_add":{"ssid":"...","pass":"..."}}：pass 省略 = 已有的保留密碼、新的當開放網路
+    const char *wifi_err = NULL;
+    item = cJSON_GetObjectItem(root, "wifi_add");
+    if (cJSON_IsObject(item)) {
+        const cJSON *ws = cJSON_GetObjectItem(item, "ssid");
+        const cJSON *wp = cJSON_GetObjectItem(item, "pass");
+        esp_err_t we = cJSON_IsString(ws)
+            ? config_svc_wifi_add(ws->valuestring, cJSON_IsString(wp) ? wp->valuestring : NULL)
+            : ESP_ERR_INVALID_ARG;
+        if (we == ESP_ERR_NO_MEM)    wifi_err = "wifi list full";
+        else if (we != ESP_OK)       wifi_err = "invalid wifi ssid or password (8-63 chars, or empty for open)";
+    }
+    item = cJSON_GetObjectItem(root, "wifi_remove");
+    if (cJSON_IsString(item)) config_svc_wifi_remove(item->valuestring);
+    item = cJSON_GetObjectItem(root, "ap_pass");
+    if (cJSON_IsString(item) && config_svc_set_ap_pass(item->valuestring) != ESP_OK)
+        wifi_err = "invalid hotspot password (8-63 visible ASCII characters)";
+    // STA 開關：只在開機時讀（關掉 = 固定熱點），要重開機
+    bool sta_changed = false;
     item = cJSON_GetObjectItem(root, "sta_enabled");
     if (cJSON_IsBool(item)) {
         bool en = cJSON_IsTrue(item);
         if (en != cur->sta_enabled) {
             config_svc_set_sta_enabled(en);
-            wifi_changed = true;
+            sta_changed = true;
         }
     }
     item = cJSON_GetObjectItem(root, "beacon");
@@ -567,17 +736,26 @@ static esp_err_t handle_post_config(httpd_req_t *req)
     item = cJSON_GetObjectItem(root, "stop_mode");
     if (cJSON_IsNumber(item)) {
         int m = item->valueint;
-        if (m >= 0 && m <= 2) { new_stop_mode = (uint8_t)m; stop_changed = true; }
+        if (m >= 0 && m <= 3) { new_stop_mode = (uint8_t)m; stop_changed = true; }
     }
     item = cJSON_GetObjectItem(root, "stop_voltage");
     if (cJSON_IsNumber(item)) {
         int v = (int)(item->valuedouble * 10.0 + 0.5);
-        if (v >= 400 && v <= 1200) { new_stop_voltage = (uint16_t)v; stop_changed = true; }
+        if (v >= 400 && v <= 1200) {
+            new_stop_voltage = (uint16_t)(v > vmax ? vmax : v); stop_changed = true;
+        }
     }
     item = cJSON_GetObjectItem(root, "charge_timer_min");
     if (cJSON_IsNumber(item)) {
         int t = item->valueint;
         if (t >= 1 && t <= 600) { new_charge_timer = (uint16_t)t; stop_changed = true; }
+    }
+    // 充入電量目標：kWh，0.1–20.0（一位小數）
+    int  new_stop_energy_wh = -1;
+    item = cJSON_GetObjectItem(root, "stop_energy");
+    if (cJSON_IsNumber(item)) {
+        int wh = (int)(item->valuedouble * 10.0 + 0.5) * 100;
+        if (wh >= STOP_ENERGY_MIN_WH && wh <= STOP_ENERGY_MAX_WH) new_stop_energy_wh = wh;
     }
 
     char new_notify_url[128] = {0};
@@ -653,8 +831,44 @@ static esp_err_t handle_post_config(httpd_req_t *req)
         if (t == 0 || t == 1) { new_psu_transport = (uint8_t)t; psu_transport_changed = true; }
     }
 
+    // OLED 顯示設定：四個值一起存，沒送的沿用目前值；範圍外的不採用
+    uint8_t oled_lang = cur->oled_lang, oled_anim = cur->oled_anim;
+    uint8_t ss_min = cur->ss_min, ss_style = cur->ss_style;
+    bool    oled_changed = false;
+    item = cJSON_GetObjectItem(root, "oled_lang");
+    if (cJSON_IsNumber(item) && item->valueint >= 0 && item->valueint <= OLED_LANG_EN) {
+        oled_lang = (uint8_t)item->valueint; oled_changed = true;
+    }
+    item = cJSON_GetObjectItem(root, "oled_anim");
+    if (cJSON_IsNumber(item) && item->valueint >= 0 && item->valueint <= OLED_ANIM_OFF) {
+        oled_anim = (uint8_t)item->valueint; oled_changed = true;
+    }
+    item = cJSON_GetObjectItem(root, "ss_min");
+    if (cJSON_IsNumber(item) && item->valueint >= 0 && OLED_SS_MIN_VALID(item->valueint)) {
+        ss_min = (uint8_t)item->valueint; oled_changed = true;
+    }
+    item = cJSON_GetObjectItem(root, "ss_style");
+    if (cJSON_IsNumber(item) && item->valueint >= 0 && item->valueint <= OLED_SS_DARK) {
+        ss_style = (uint8_t)item->valueint; oled_changed = true;
+    }
+
+    // 電費換算：psu_eff 50–100 %、kwh_price 0–20 元（0 = 不換算）。範圍外的值不採用
+    uint8_t  new_eff   = log_svc_psu_eff_pct();
+    uint16_t new_price = log_svc_kwh_price_c();
+    bool     cost_changed = false;
+    item = cJSON_GetObjectItem(root, "psu_eff");
+    if (cJSON_IsNumber(item) && item->valuedouble >= 50 && item->valuedouble <= 100) {
+        new_eff = (uint8_t)(item->valuedouble + 0.5); cost_changed = true;
+    }
+    item = cJSON_GetObjectItem(root, "kwh_price");
+    if (cJSON_IsNumber(item) && item->valuedouble >= 0 && item->valuedouble <= 20) {
+        new_price = (uint16_t)(item->valuedouble * 100.0 + 0.5); cost_changed = true;
+    }
+
     cJSON_Delete(root);
 
+    if (cost_changed)         log_svc_set_cost(new_eff, new_price);
+    if (oled_changed)         config_svc_set_oled(oled_lang, oled_anim, ss_min, ss_style);
     if (device_name_changed) {
         config_svc_set_device_name(new_device_name);
         // mDNS 的 instance name 與 TXT 是廣告出去的內容，改名要立刻反映，
@@ -668,10 +882,14 @@ static esp_err_t handle_post_config(httpd_req_t *req)
         }
     }
     if (charging_changed)     config_svc_set_charging(new_voltage, new_current, new_soc);
-    if (wifi_changed)         config_svc_set_wifi(new_ssid, new_pass);
+    // 空 SSID（以前的「清掉 WiFi」）不做事：要刪用 wifi_remove
+    if (wifi_changed && new_ssid[0] && config_svc_wifi_add(new_ssid, legacy_pass ? new_pass : NULL) != ESP_OK && !wifi_err)
+        wifi_err = "invalid wifi ssid or password, or wifi list full";
     if (beacon_changed)       config_svc_set_beacon(new_beacon);
     if (auto_voltage_changed) config_svc_set_auto_voltage(new_auto_voltage);
     if (notify_url_changed)   config_svc_set_notify_url(new_notify_url);
+    // 目標先存：同一個請求切到電量模式時，狀態機不會先看到舊的目標
+    if (new_stop_energy_wh > 0) config_svc_set_stop_energy((uint16_t)new_stop_energy_wh);
     if (stop_changed)         config_svc_set_stop((stop_mode_t)new_stop_mode, new_stop_voltage, new_charge_timer);
     if (mqtt_changed)         config_svc_set_mqtt(new_mqtt_broker_url, new_mqtt_topic_prefix);
     if (sched_changed)        config_svc_set_scheduler(new_sched_enabled, new_sched_start_min, new_sched_stop_en, new_sched_stop_min);
@@ -679,17 +897,26 @@ static esp_err_t handle_post_config(httpd_req_t *req)
     if (psu_transport_changed)
         config_svc_set_psu(new_psu_transport, cur->psu_peer_mac, cur->psu_paired);
 
-    // 這三項都只在開機時被讀取一次（WiFi 在 network_svc_init、MQTT 在 task_mqtt
+    // 這三項都只在開機時被讀取一次（STA 開關在 network_svc_init、MQTT 在 task_mqtt
     // 啟動時、PSU transport 在 app_main 末端），改完必須重開機才會生效。
-    bool reboot_required = wifi_changed || mqtt_changed || psu_transport_changed;
+    // WiFi 清單不用：network_svc_wifi_tick() 看到變更就重新掃描。
+    bool reboot_required = sta_changed || mqtt_changed || psu_transport_changed;
     if (reboot_required)
-        ESP_LOGI(TAG, "WiFi/MQTT/PSU-transport config updated — reboot to apply");
+        ESP_LOGI(TAG, "STA/MQTT/PSU-transport config updated — reboot to apply");
 
     httpd_resp_set_type(req, "application/json");
     set_cors(req);
+    if (wifi_err) {
+        // 其他欄位照樣存了；只有 WiFi 那一項沒成功
+        char out[160];
+        snprintf(out, sizeof out, "{\"ok\":false,\"error\":\"%s\",\"reboot_required\":%s}",
+                 wifi_err, reboot_required ? "true" : "false");
+        httpd_resp_sendstr(req, out);
+        return ESP_OK;
+    }
     httpd_resp_sendstr(req, reboot_required
         ? "{\"ok\":true,\"reboot_required\":true,"
-          "\"note\":\"reboot to apply wifi / mqtt / psu_transport changes\"}"
+          "\"note\":\"reboot to apply sta_enabled / mqtt / psu_transport changes\"}"
         : "{\"ok\":true,\"reboot_required\":false}");
     return ESP_OK;
 }
@@ -703,6 +930,13 @@ static const httpd_uri_t s_uri_post_config = {
 static esp_err_t handle_post_start(httpd_req_t *req)
 {
     if (!csrf_ok(req)) return ESP_FAIL;
+    if (ota_svc_busy()) {   // 狀態機本來就會忽略（task_tes_sm），這裡讓網頁、App 知道為什麼
+        set_cors(req);
+        httpd_resp_set_status(req, "409 Conflict");
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"firmware update in progress\"}");
+        return ESP_OK;
+    }
     uint8_t evt = EVT_BUTTON_START;
     xQueueSendToBack(g_btn_event_queue, &evt, 0);
     httpd_resp_set_type(req, "application/json");
@@ -771,7 +1005,7 @@ static esp_err_t handle_post_ota(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "OTA already running");
         return ESP_FAIL;
     } else {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA start failed");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, ota_svc_get_error());
         return ESP_FAIL;
     }
     return ESP_OK;
@@ -785,6 +1019,47 @@ static const httpd_uri_t s_uri_post_ota = {
 // Body: raw firmware binary (application/octet-stream), Content-Length required
 
 #define OTA_UPLOAD_BUF 4096
+#define OTA_RECV_TIMEOUTS 3   // 連續幾次 30 s 收不到資料才放棄
+
+// 把上傳的內容一塊一塊交給 write()（控制器自己的韌體、節點的韌體共用）。失敗時呼叫 abort()、
+// 已經回了錯誤給上傳的人，回傳 false
+static bool recv_upload(httpd_req_t *req, esp_err_t (*write)(const void *, size_t), void (*abort)(const char *))
+{
+    static char buf[OTA_UPLOAD_BUF];
+    int remaining = (int)req->content_len;
+    int timeouts = 0;
+    int last_tenth = -1;
+    while (remaining > 0) {
+        int to_recv = remaining < OTA_UPLOAD_BUF ? remaining : OTA_UPLOAD_BUF;
+        int64_t t0 = esp_timer_get_time();
+        int received = httpd_req_recv(req, buf, (size_t)to_recv);
+        int32_t waited_ms = (int32_t)((esp_timer_get_time() - t0) / 1000);
+        int32_t done_kb = (int32_t)((req->content_len - remaining) / 1024);
+        if (waited_ms > 2000) netlog_add(NETLOG_OTA_STALL, waited_ms, done_kb);
+        // 逾時（recv_wait_timeout 30 s 沒資料）不代表連線斷了：再等，最多 OTA_RECV_TIMEOUTS 次。
+        // 以前一次逾時就放棄，到了 9x % 卡一下就前功盡棄（2026-10-20）
+        if (received == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts <= OTA_RECV_TIMEOUTS) continue;
+        if (received <= 0) {
+            abort(received == HTTPD_SOCK_ERR_TIMEOUT ? "no data for 90 s" : "connection lost");
+            netlog_add(NETLOG_OTA_END, 1, done_kb);
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "receive failed");
+            return false;
+        }
+        if (write(buf, (size_t)received) != ESP_OK) {
+            netlog_add(NETLOG_OTA_END, 2, done_kb);
+            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, ota_svc_get_error());
+            return false;
+        }
+        remaining -= received;
+        int tenth = (int)((int64_t)(req->content_len - remaining) * 10 / req->content_len);
+        if (tenth != last_tenth) {
+            last_tenth = tenth;
+            netlog_add(NETLOG_OTA, tenth * 10, (int32_t)((req->content_len - remaining) / 1024));
+        }
+    }
+    netlog_add(NETLOG_OTA_END, 0, (int32_t)(req->content_len / 1024));
+    return true;
+}
 
 static esp_err_t handle_post_ota_upload(httpd_req_t *req)
 {
@@ -795,7 +1070,8 @@ static esp_err_t handle_post_ota_upload(httpd_req_t *req)
                             "charging in progress — stop the session before updating");
         return ESP_FAIL;
     }
-    if (ota_svc_get_state() == OTA_STATE_RUNNING) {
+    if (ota_svc_busy()) {
+        set_cors(req);
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "OTA already running");
         return ESP_FAIL;
     }
@@ -809,38 +1085,58 @@ static esp_err_t handle_post_ota_upload(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "OTA already running");
         return ESP_FAIL;
     } else if (err != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA begin failed");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, ota_svc_get_error());
         return ESP_FAIL;
     }
 
-    static char buf[OTA_UPLOAD_BUF];
-    int remaining = (int)req->content_len;
-    while (remaining > 0) {
-        int to_recv = remaining < OTA_UPLOAD_BUF ? remaining : OTA_UPLOAD_BUF;
-        int received = httpd_req_recv(req, buf, (size_t)to_recv);
-        if (received <= 0) {
-            ota_svc_upload_abort();
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "receive failed");
-            return ESP_FAIL;
-        }
-        err = ota_svc_upload_write(buf, (size_t)received);
-        if (err != ESP_OK) {
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA write failed");
-            return ESP_FAIL;
-        }
-        remaining -= received;
-    }
+    if (!recv_upload(req, ota_svc_upload_write, ota_svc_upload_abort)) return ESP_FAIL;
 
-    httpd_resp_set_type(req, "application/json");
+    // 先驗證、設好開機分區，再回應：以前先回 ok 才驗證，驗證失敗時上傳的人以為成功了
     set_cors(req);
+    if (ota_svc_upload_end() != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, ota_svc_get_error());
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
     httpd_resp_sendstr(req, "{\"ok\":true}");
-
-    ota_svc_upload_end(); // validates, sets boot partition, reboots
+    ota_svc_reboot();
     return ESP_OK;
 }
 
 static const httpd_uri_t s_uri_post_ota_upload = {
     .uri = "/ota/upload", .method = HTTP_POST, .handler = handle_post_ota_upload
+};
+
+// ── POST /node/upload ─────────────────────────────────────────────────────────
+// 上傳節點（目前是 LianMing 電源）的 .bin，控制器收進 PSRAM、檢查後轉傳（2026-10-28，見 ota_svc.h）。
+// 回 ok 時只代表「收下了、開始轉傳」；進度與結果看 /status 的 ota_*（ota_source = node）與 ota_node
+
+static esp_err_t send_json(httpd_req_t *req, cJSON *root, const char *status);
+
+static esp_err_t node_upload_err(httpd_req_t *req, const char *status, const char *why)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", false);
+    cJSON_AddStringToObject(o, "error", why);
+    return send_json(req, o, status);
+}
+
+static esp_err_t handle_post_node_upload(httpd_req_t *req)
+{
+    if (!csrf_ok(req)) return ESP_FAIL;
+    char why[112] = "";
+    if (ota_svc_node_begin((size_t)req->content_len, why, sizeof why) != ESP_OK)
+        return node_upload_err(req, "409 Conflict", why);
+    if (!recv_upload(req, ota_svc_node_write, ota_svc_node_abort)) return ESP_FAIL;
+    if (ota_svc_node_end(why, sizeof why) != ESP_OK) return node_upload_err(req, "400 Bad Request", why);
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_post_node_upload = {
+    .uri = "/node/upload", .method = HTTP_POST, .handler = handle_post_node_upload
 };
 
 // ── GET /manifest.json ────────────────────────────────────────────────────────
@@ -873,6 +1169,33 @@ static const httpd_uri_t s_uri_get_sw = {
     .uri = "/sw.js", .method = HTTP_GET, .handler = handle_get_sw
 };
 
+// ── GET /i18n.js ──────────────────────────────────────────────────────────────
+// 網頁的中／英對照表與切換（2026-10-17）。/control、/、/hw 都載入，約 40 KB。
+// ETag = 韌體映像的 SHA-256 前 8 bytes：瀏覽器每次都問，但 OTA 之前都只回 304，不用重傳
+
+static esp_err_t handle_get_i18n(httpd_req_t *req)
+{
+    const esp_app_desc_t *app = esp_app_get_description();
+    char etag[20];
+    snprintf(etag, sizeof etag, "\"%02x%02x%02x%02x%02x%02x%02x%02x\"",
+             app->app_elf_sha256[0], app->app_elf_sha256[1], app->app_elf_sha256[2], app->app_elf_sha256[3],
+             app->app_elf_sha256[4], app->app_elf_sha256[5], app->app_elf_sha256[6], app->app_elf_sha256[7]);
+    char inm[24];
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "ETag", etag);
+    if (httpd_req_get_hdr_value_str(req, "If-None-Match", inm, sizeof inm) == ESP_OK && strcmp(inm, etag) == 0) {
+        httpd_resp_set_status(req, "304 Not Modified");
+        return httpd_resp_send(req, NULL, 0);
+    }
+    httpd_resp_set_type(req, "application/javascript; charset=utf-8");
+    // EMBED_TXTFILES 在最後補了一個 NUL，不要送出去
+    return httpd_resp_send(req, (const char *)s_i18n_js_start, s_i18n_js_end - s_i18n_js_start - 1);
+}
+
+static const httpd_uri_t s_uri_get_i18n = {
+    .uri = "/i18n.js", .method = HTTP_GET, .handler = handle_get_i18n
+};
+
 // ── GET /icon.svg ─────────────────────────────────────────────────────────────
 
 static esp_err_t handle_get_icon(httpd_req_t *req)
@@ -901,7 +1224,20 @@ static esp_err_t handle_get_wifi_scan(httpd_req_t *req)
         .scan_time.active.max   = 300,
     };
 
+    if (wifi_hold()) {
+        // 掃描會換頻道，ESP-NOW 的 PSU 會斷線而讓充電故障
+        httpd_resp_set_status(req, "409 Conflict");
+        set_cors(req);
+        httpd_resp_sendstr(req, "charging with an ESP-NOW PSU: scan after charging");
+        return ESP_OK;
+    }
+    // 背景正在掃就等它做完（幾秒），不然兩個掃描會互相打斷
+    if (xSemaphoreTake(s_scan_lock, pdMS_TO_TICKS(8000)) != pdTRUE) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "scan busy");
+        return ESP_FAIL;
+    }
     esp_err_t err = esp_wifi_scan_start(&scan_cfg, true);   // blocking ~300 ms
+    xSemaphoreGive(s_scan_lock);
     if (err != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "scan failed");
         return ESP_FAIL;
@@ -953,22 +1289,27 @@ static const httpd_uri_t s_uri_get_wifi_scan = {
 
 static esp_err_t handle_get_history(httpd_req_t *req)
 {
-    charge_session_t buf[20];
-    uint8_t n = log_svc_get_history(buf, 20);
+    static charge_record_t rec[20];   // 640 bytes：不放 httpd 的堆疊。httpd 只有一個 worker，不會同時進來
+    uint8_t n = log_svc_get_history(rec, 20);
 
     cJSON *arr = cJSON_CreateArray();
     for (uint8_t i = 0; i < n; i++) {
+        const charge_session_t *b = &rec[i].s;
         cJSON *obj = cJSON_CreateObject();
-        cJSON_AddNumberToObject(obj, "duration_s",       buf[i].duration_s);
-        cJSON_AddNumberToObject(obj, "energy_wh",        (double)buf[i].energy_wh);
-        cJSON_AddBoolToObject  (obj, "energy_estimated", buf[i].energy_estimated);
-        cJSON_AddNumberToObject(obj, "stop_voltage_v",   (double)buf[i].stop_voltage_v);
-        cJSON_AddNumberToObject(obj, "soc_start",        buf[i].soc_start);
-        cJSON_AddNumberToObject(obj, "soc_end",          buf[i].soc_end);
-        cJSON_AddNumberToObject(obj, "stop_reason",      buf[i].stop_reason);
-        cJSON_AddNumberToObject(obj, "session_id",       buf[i].session_id);
-        cJSON_AddNumberToObject(obj, "fault_source",     buf[i].fault_source);
-        cJSON_AddNumberToObject(obj, "fault_ctx_a",      buf[i].fault_ctx_a);
+        // 開始充電的 Unix 秒；0 = 不知道（2026-10-17 前的紀錄，或一直沒對到時）
+        cJSON_AddNumberToObject(obj, "start_epoch",      rec[i].start_epoch);
+        cJSON_AddNumberToObject(obj, "duration_s",       b->duration_s);
+        cJSON_AddNumberToObject(obj, "energy_wh",        (double)b->energy_wh);
+        cJSON_AddBoolToObject  (obj, "energy_estimated", b->energy_estimated);
+        if (rec[i].ah >= 0.0f)   // 2026-10-22 前的紀錄沒有 Ah：不送這個欄位，畫面就只顯示 kWh
+            cJSON_AddNumberToObject(obj, "ah",           (double)rec[i].ah);
+        cJSON_AddNumberToObject(obj, "stop_voltage_v",   (double)b->stop_voltage_v);
+        cJSON_AddNumberToObject(obj, "soc_start",        b->soc_start);
+        cJSON_AddNumberToObject(obj, "soc_end",          b->soc_end);
+        cJSON_AddNumberToObject(obj, "stop_reason",      b->stop_reason);
+        cJSON_AddNumberToObject(obj, "session_id",       b->session_id);
+        cJSON_AddNumberToObject(obj, "fault_source",     b->fault_source);
+        cJSON_AddNumberToObject(obj, "fault_ctx_a",      b->fault_ctx_a);
         cJSON_AddItemToArray(arr, obj);
     }
 
@@ -989,6 +1330,53 @@ static esp_err_t handle_get_history(httpd_req_t *req)
 
 static const httpd_uri_t s_uri_get_history = {
     .uri = "/history", .method = HTTP_GET, .handler = handle_get_history
+};
+
+// ── GET /energy ───────────────────────────────────────────────────────────────
+// 每月充入電量（log_svc / energy_month.h），給充電紀錄的月圖表。months 由舊到新，最多 36 個月；
+// wh 含估算，est_wh 是其中沒接 PSU、電流用設定值估的部分。undated = 沒有開始時間、沒算進去的次數。
+// psu_eff / kwh_price 是使用者設的換算參數（kwh_price 0 = 沒設，不換算電費）
+
+static esp_err_t handle_get_energy(httpd_req_t *req)
+{
+    static energy_book_t book;   // 868 bytes，理由同 /history
+    log_svc_get_energy(&book);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *arr  = cJSON_AddArrayToObject(root, "months");
+    for (int i = 0; i < book.count; i++) {
+        const energy_month_t *m = &book.m[i];
+        cJSON *o = cJSON_CreateObject();
+        char ym[12];
+        snprintf(ym, sizeof ym, "%04u-%02u", (unsigned)m->year, (unsigned)m->month);
+        cJSON_AddStringToObject(o, "ym",           ym);
+        cJSON_AddNumberToObject(o, "wh",           (double)m->wh);
+        cJSON_AddNumberToObject(o, "est_wh",       (double)m->est_wh);
+        cJSON_AddNumberToObject(o, "sessions",     m->sessions);
+        cJSON_AddNumberToObject(o, "est_sessions", m->est_sessions);
+        cJSON_AddNumberToObject(o, "ah",           (double)m->ah);
+        cJSON_AddNumberToObject(o, "ah_sessions",  m->ah_sessions);   // ≠ sessions：這個月的 Ah 不完整
+        cJSON_AddItemToArray(arr, o);
+    }
+    cJSON_AddNumberToObject(root, "undated",   book.undated);
+    cJSON_AddNumberToObject(root, "psu_eff",   log_svc_psu_eff_pct());
+    cJSON_AddNumberToObject(root, "kwh_price", log_svc_kwh_price_c() / 100.0);
+
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    if (!json) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "json alloc");
+        return ESP_FAIL;
+    }
+    httpd_resp_sendstr(req, json);
+    free(json);
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_get_energy = {
+    .uri = "/energy", .method = HTTP_GET, .handler = handle_get_energy
 };
 
 // ── GET /devices ──────────────────────────────────────────────────────────────
@@ -1127,6 +1515,18 @@ static void chunk_puts(chunk_out_t *co, const char *s)
     co->len += n;
 }
 
+// 開機後還沒對時（NTP）就記下的 trace，epoch 是 0，網頁只能顯示「開機 +…」。trace 只在 RAM、
+// 一定是這次開機的，而 t_ms 與 esp_timer 同一個時基，所以對時之後可以回推：
+// 現在的 epoch − (現在的開機時間 − 當時的開機時間)。讀取時才算，不改 trace_svc 裡存的值
+static uint32_t trace_epoch_backfill(uint32_t epoch_s, uint32_t t_ms)
+{
+    if (epoch_s) return epoch_s;
+    time_t now = time(NULL);
+    if (now <= 1600000000) return 0;               // 同 trace_svc 的 now_epoch_s()：還沒對時
+    uint32_t up_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    return (uint32_t)now - (up_ms - t_ms) / 1000u;  // 無號相減：跨過 uint32 回捲也對
+}
+
 static void trace_emit_sessions(chunk_out_t *co)
 {
     trace_session_info_t list[TRACE_MAX_SESSIONS];
@@ -1140,7 +1540,7 @@ static void trace_emit_sessions(chunk_out_t *co)
                  "\"samples\":%lu,\"events\":%lu}",
                  i ? "," : "",
                  (unsigned long)list[i].session_id,
-                 (unsigned long)list[i].start_epoch_s,
+                 (unsigned long)trace_epoch_backfill(list[i].start_epoch_s, list[i].start_t_ms),
                  (unsigned long)list[i].start_t_ms,
                  (unsigned long)list[i].sample_count,
                  (unsigned long)list[i].event_count);
@@ -1249,7 +1649,7 @@ static esp_err_t handle_get_tracelog(httpd_req_t *req)
 
         snprintf(buf, sizeof(buf), "%s[%lu,%lu,\"%s\"]",
                  first ? "" : ",",
-                 (unsigned long)e.t_ms, (unsigned long)e.epoch_s, esc);
+                 (unsigned long)e.t_ms, (unsigned long)trace_epoch_backfill(e.epoch_s, e.t_ms), esc);
         chunk_puts(&co, buf);
         first = false;
     }
@@ -1279,7 +1679,8 @@ static esp_err_t handle_post_notify_test(httpd_req_t *req)
         return ESP_OK;
     }
     // notify_url 與 App 推播都送，跟真正的事件走同一條路
-    esp_err_t err = notify_svc_broadcast("TES 充電控制器", "推播通知測試成功 ✓", 3);
+    esp_err_t err = notify_svc_broadcast("TES 充電控制器", "推播通知測試成功 ✓",
+                                         "TES charge controller", "Test notification received ✓", 3);
     httpd_resp_sendstr(req, err == ESP_OK ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"send failed\"}");
     return ESP_OK;
 }
@@ -1290,7 +1691,8 @@ static const httpd_uri_t s_uri_post_notify_test = {
 
 // ── POST /push、GET /push ─────────────────────────────────────────────────────
 // 手機 App 管理推播：
-//   {"op":"add","token":"ExponentPushToken[...]","name":"Galaxy S26 Ultra"}  登記這支（已登記就只更新名稱）
+//   {"op":"add","token":"ExponentPushToken[...]","name":"Galaxy S26 Ultra","lang":"en"}
+//                                                                          登記這支（已登記就只更新名稱與語言）
 //   {"op":"remove","token":"..."}                                           取消這支
 //   {"op":"remove_slot","slot":2}                                           移除別支（App 不知道別人的完整 token）
 // 最多 PUSH_MAX_TOKENS 支手機。GET /push 列出名稱、登記時間、token 最後 6 碼，不給完整 token。
@@ -1313,10 +1715,14 @@ static esp_err_t handle_post_push(httpd_req_t *req)
     const cJSON *tok = in ? cJSON_GetObjectItem(in, "token") : NULL;
     const cJSON *nm  = in ? cJSON_GetObjectItem(in, "name") : NULL;
     const cJSON *sl  = in ? cJSON_GetObjectItem(in, "slot") : NULL;
+    const cJSON *lg  = in ? cJSON_GetObjectItem(in, "lang") : NULL;
+    // "lang":"en"／"zh"：這支手機的通知語言（App 2026-10-17 起帶）。沒帶就不改，新登記的當中文
+    int lang = !cJSON_IsString(lg) ? PUSH_LANG_KEEP
+             : strcmp(lg->valuestring, "en") == 0 ? PUSH_LANG_EN : PUSH_LANG_ZH;
     esp_err_t err = ESP_ERR_INVALID_ARG;
     if (cJSON_IsString(op)) {
         if (strcmp(op->valuestring, "add") == 0 && cJSON_IsString(tok)) {
-            err = push_svc_add(tok->valuestring, cJSON_IsString(nm) ? nm->valuestring : NULL);
+            err = push_svc_add(tok->valuestring, cJSON_IsString(nm) ? nm->valuestring : NULL, lang);
         } else if (strcmp(op->valuestring, "remove") == 0 && cJSON_IsString(tok)) {
             err = push_svc_remove(tok->valuestring);
         } else if (strcmp(op->valuestring, "remove_slot") == 0 && cJSON_IsNumber(sl)) {
@@ -1359,6 +1765,7 @@ static esp_err_t handle_get_push(httpd_req_t *req)
         cJSON_AddStringToObject(o, "name",  list[i].name);
         cJSON_AddNumberToObject(o, "added", list[i].added);
         cJSON_AddStringToObject(o, "tail",  list[i].tail);
+        cJSON_AddStringToObject(o, "lang",  list[i].lang == PUSH_LANG_EN ? "en" : "zh");
         cJSON_AddItemToArray(arr, o);
     }
     char *json = cJSON_PrintUnformatted(root);
@@ -1399,6 +1806,32 @@ static esp_err_t handle_post_reboot(httpd_req_t *req)
 
 static const httpd_uri_t s_uri_post_reboot = {
     .uri = "/reboot", .method = HTTP_POST, .handler = handle_post_reboot
+};
+
+// ── POST /ota/rollback ────────────────────────────────────────────────────────
+// 回到另一個分區裡的上一版（2026-10-28）。充電流程中、更新中、沒有上一版、上一版不認得這塊板子 → 409
+// 附原因。成功就回 ok，1.5 s 後重新啟動（ota_svc_rollback）
+
+static esp_err_t send_json(httpd_req_t *req, cJSON *root, const char *status);
+
+static esp_err_t handle_post_ota_rollback(httpd_req_t *req)
+{
+    if (!csrf_ok(req)) return ESP_FAIL;
+    char why[96] = "";
+    if (ota_svc_rollback(why, sizeof why) != ESP_OK) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddBoolToObject(o, "ok", false);
+        cJSON_AddStringToObject(o, "error", why);
+        return send_json(req, o, "409 Conflict");
+    }
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    httpd_resp_sendstr(req, "{\"ok\":true}");
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_post_ota_rollback = {
+    .uri = "/ota/rollback", .method = HTTP_POST, .handler = handle_post_ota_rollback
 };
 
 // ── POST /psu/pair ────────────────────────────────────────────────────────────
@@ -1844,11 +2277,37 @@ static esp_err_t handle_get_hw_json(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "node_type", p.node_type);
         cJSON_AddNumberToObject(o, "caps",      p.caps);
         cJSON_AddNumberToObject(o, "fw",        p.fw_ver);
+        cJSON_AddNumberToObject(o, "proto",     p.proto_ver);
+        cJSON_AddBoolToObject  (o, "info_known", p.info_known);
+        if (p.info_known) {                       // INF（2026-10-28）：硬體、完整版本、開機程式、識別碼
+            char uid[2 * PSU_UID_MAX + 1];
+            for (int k = 0; k < p.uid_len; k++) snprintf(uid + 2 * k, 3, "%02X", p.uid[k]);
+            uid[2 * p.uid_len] = '\0';
+            cJSON_AddNumberToObject(o, "hw",     p.hw_rev);
+            cJSON_AddStringToObject(o, "fw_str", p.fw_str);
+            cJSON_AddStringToObject(o, "boot",   p.boot_str);
+            cJSON_AddStringToObject(o, "uid",    uid);
+        }
         cJSON_AddNumberToObject(o, "st_age_ms", p.status_age_ms);
         cJSON_AddNumberToObject(o, "rx",        p.rx_frames);
         cJSON_AddNumberToObject(o, "crc_err",   p.rx_crc_errors);
         cJSON_AddNumberToObject(o, "bad",       p.rx_bad_frames);
         cJSON_AddNumberToObject(o, "rssi",      p.rssi);
+    }
+
+    // WiFi / ESP-NOW 事件，由舊到新：[t_ms, 名稱, a, b]（意義見 drivers/netlog.h）
+    {
+        static netlog_entry_t ev[NETLOG_LEN];   // static：httpd 堆疊只有 8 KB
+        size_t n = netlog_read(ev, NETLOG_LEN);
+        cJSON *arr = cJSON_AddArrayToObject(root, "netlog");
+        for (size_t i = 0; i < n; i++) {
+            cJSON *e = cJSON_CreateArray();
+            cJSON_AddItemToArray(e, cJSON_CreateNumber(ev[i].t_ms));
+            cJSON_AddItemToArray(e, cJSON_CreateString(netlog_name(ev[i].code)));
+            cJSON_AddItemToArray(e, cJSON_CreateNumber(ev[i].a));
+            cJSON_AddItemToArray(e, cJSON_CreateNumber(ev[i].b));
+            cJSON_AddItemToArray(arr, e);
+        }
     }
 
     // CAN 控制器與收發活性（細節在 /control 的 CAN 診斷面板）
@@ -2023,24 +2482,260 @@ static void mdns_publish(uint32_t ip4_addr)
     }
 }
 
+// ── WiFi：記住的網路、自動熱點（2026-10-17）─────────────────────────────────
+// 什麼時候掃描、什麼時候開熱點由 wifi_plan.c 決定（純函式、有主機測試）；這裡是 ESP-IDF 的手腳。
+// 掃描是非同步的：network_svc_wifi_tick()（task_network）開始掃；SCAN_DONE 事件只立旗標，
+// 下一圈 tick 讀結果、挑網路、連線（事件任務只有 2.3 KB 堆疊）。
+// s_scan_lock 讓背景掃描與 GET /wifi/scan 輪流用掃描器。
+
+#define WIFI_CONNECT_TIMEOUT_MS 20000
+#define WIFI_SCAN_MAX_RECORDS   16
+
+static int ap_client_count(void)
+{
+    if (!s_ap_mode) return 0;
+    wifi_sta_list_t l;
+    return esp_wifi_ap_get_sta_list(&l) == ESP_OK ? l.num : 0;
+}
+
+// PSU 走 ESP-NOW 而且正在充電：不准掃描（掃描會換頻道，PSU 斷線超過 2 秒就故障）
+static bool wifi_hold(void)
+{
+    if (config_svc_get()->psu_transport != PSU_TRANSPORT_ESPNOW) return false;
+    tes_state_t st = TES_STATE_IDLE;
+    if (xSemaphoreTake(g_snapshot_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+        st = g_snapshot.state;
+        xSemaphoreGive(g_snapshot_mutex);
+    } else {
+        return true;   // 讀不到就當在充電：寧可晚一點掃
+    }
+    return st != TES_STATE_IDLE && st != TES_STATE_FAULT && st != TES_STATE_EMERGENCY;
+}
+
+// 開／關熱點。已經開著就不改設定（加密方式也不變）：正在用熱點的手機不能被踢掉
+static void ap_apply(bool on, bool secure)
+{
+    if (on == s_ap_mode) return;
+    if (on) {
+        wifi_config_t ap = { .ap = { .max_connection = 4 } };
+        size_t n = strlen(s_ap_ssid);
+        memcpy(ap.ap.ssid, s_ap_ssid, n);
+        ap.ap.ssid_len = (uint8_t)n;
+        // 用目前的頻道：STA 連著就只能同一個；沒連著也不換，ESP-NOW 的 PSU 不用重新找
+        uint8_t ch = 1;
+        wifi_second_chan_t sc;
+        if (s_wifi_started && esp_wifi_get_channel(&ch, &sc) != ESP_OK) ch = 1;
+        ap.ap.channel = ch ? ch : 1;
+        if (secure) {
+            config_svc_get_ap_pass((char *)ap.ap.password);
+            ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+        } else {
+            ap.ap.authmode = WIFI_AUTH_OPEN;
+        }
+        s_ap_secure = secure;
+        esp_wifi_set_mode(WIFI_MODE_APSTA);
+        esp_wifi_set_config(WIFI_IF_AP, &ap);
+        ESP_LOGI(TAG, "hotspot on: %s ch%u (%s)", s_ap_ssid, (unsigned)ap.ap.channel, secure ? "WPA2" : "open");
+        netlog_add(NETLOG_AP_ON, ap.ap.channel, secure);
+    } else {
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        ESP_LOGI(TAG, "hotspot off");
+        netlog_add(NETLOG_AP_OFF, 0, 0);
+    }
+    s_ap_mode = on;
+}
+
+static void start_scan(void)
+{
+    if (xSemaphoreTake(s_scan_lock, 0) != pdTRUE) return;   // GET /wifi/scan 在用
+    wifi_scan_config_t sc = {
+        .scan_type            = WIFI_SCAN_TYPE_ACTIVE,
+        .scan_time.active.min = 100,
+        .scan_time.active.max = 300,
+    };
+    s_mgr_scanning = true;
+    netlog_add(NETLOG_SCAN_START, 0, 0);
+    if (esp_wifi_scan_start(&sc, false) != ESP_OK) {
+        s_mgr_scanning = false;
+        xSemaphoreGive(s_scan_lock);
+    }
+}
+
+// 背景掃描做完（task_network）：記住的網路裡挑訊號最強、這一輪還沒失敗過的，連過去
+static void wifi_try_connect(const wifi_list_t *wl, int idx, uint8_t ch);
+
+static void wifi_scan_done(void)
+{
+    static wifi_ap_record_t rec[WIFI_SCAN_MAX_RECORDS];
+    static wifi_list_t      wl;
+    static const char      *seen[WIFI_SCAN_MAX_RECORDS];
+    static int8_t           rssi[WIFI_SCAN_MAX_RECORDS];
+    uint16_t n = WIFI_SCAN_MAX_RECORDS;
+    if (esp_wifi_scan_get_ap_records(&n, rec) != ESP_OK) n = 0;   // 也會釋放掃描結果
+    netlog_add(NETLOG_SCAN_DONE, n, 0);
+    if (s_connected || !s_sta_enabled_boot) return;
+    config_svc_wifi_get(&wl);
+    for (int i = 0; i < n; i++) { seen[i] = (const char *)rec[i].ssid; rssi[i] = rec[i].rssi; }
+    int idx = wifi_list_pick(&wl, seen, rssi, n, s_fail_mask);
+    if (idx < 0 && s_fail_mask) {
+        // 掃到的都試過了：清掉重來，這一輪就連（以前在這裡 return，只有一組網路時每次失敗要多等一整輪 ——
+        // 熱點開了以後是 60 s × 2）
+        s_fail_mask = 0;
+        idx = wifi_list_pick(&wl, seen, rssi, n, 0);
+    }
+    if (idx < 0) return;
+    uint8_t ch = 0;
+    for (int i = 0; i < n; i++) if (strcmp(seen[i], wl.e[idx].ssid) == 0) { ch = rec[i].primary; break; }
+    wifi_try_connect(&wl, idx, ch);
+}
+
+// 連 wl.e[idx]。ch = 掃描看到的頻道（0 = 不知道，交給驅動自己找）
+static void wifi_try_connect(const wifi_list_t *wl, int idx, uint8_t ch)
+{
+    wifi_config_t w = {0};
+    strcpy((char *)w.sta.ssid, wl->e[idx].ssid);
+    strcpy((char *)w.sta.password, wl->e[idx].pass);
+    w.sta.channel = ch;                  // 剛掃到的頻道，連線時不必再掃一遍
+    esp_wifi_set_config(WIFI_IF_STA, &w);
+    s_try_idx = idx;
+    strcpy(s_try_ssid, wl->e[idx].ssid);
+    s_connect_start_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    s_connecting = true;
+    s_wifi_attempts++;
+    netlog_add(NETLOG_WIFI_TRY, ch, (int32_t)s_wifi_attempts);
+    ESP_LOGI(TAG, "connecting to \"%s\" (ch%u, attempt %lu)", s_try_ssid, (unsigned)ch,
+             (unsigned long)s_wifi_attempts);
+    esp_err_t e = esp_wifi_connect();
+    s_wifi_last_err = e;
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(e));
+        s_connecting = false;
+        s_fail_mask |= 1u << idx;
+        s_retry_req = true;
+    }
+}
+
+void network_svc_wifi_tick(void)
+{
+    static uint32_t last;
+    if (!s_wifi_started) return;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (s_scan_ready) {
+        s_scan_ready = false;
+        s_mgr_scanning = false;
+        wifi_scan_done();
+        xSemaphoreGive(s_scan_lock);
+    }
+    if (s_disc_reason >= 0) {
+        int r = s_disc_reason;
+        s_disc_reason = -1;
+        if (s_disc_was_try) ESP_LOGW(TAG, "WiFi \"%s\" failed (reason %d)", s_try_ssid, r);
+        else                ESP_LOGW(TAG, "WiFi lost (reason %d)", r);
+    }
+    if ((uint32_t)(now - last) < 500) return;
+    last = now;
+
+    static wifi_list_t wl;
+    config_svc_wifi_get(&wl);
+    uint32_t gen = config_svc_wifi_gen();
+    if (gen != s_wifi_gen_seen) {
+        // 清單改了：重新來過；連著的那組被刪掉就斷開
+        s_wifi_gen_seen = gen;
+        s_fail_mask = 0;
+        wifi_plan_retry_soon(&s_plan, now - WIFI_PLAN_RETRY_MS);
+        if (s_connected && wifi_list_find(&wl, s_sta_ssid) < 0) esp_wifi_disconnect();
+    }
+    if (s_retry_req) {
+        s_retry_req = false;
+        wifi_plan_retry_soon(&s_plan, now);
+    }
+    if (s_connecting && (uint32_t)(now - s_connect_start_ms) > WIFI_CONNECT_TIMEOUT_MS) {
+        ESP_LOGW(TAG, "WiFi \"%s\" connect timeout", s_try_ssid);
+        netlog_add(NETLOG_WIFI_TIMEOUT, 0, 0);
+        esp_wifi_disconnect();           // 會收到 DISCONNECTED，走失敗的路
+    }
+
+    // 開機第一次：不先掃描，直接連清單第一組（最近加入／上次用的）—— 跟舊版一樣快。
+    // 連不上（不在範圍、密碼錯）才由下面的計畫掃描、挑訊號最強的
+    if (!s_boot_try_done) {
+        s_boot_try_done = true;
+        if (s_sta_enabled_boot && wifi_list_count(&wl) > 0 && !s_connected && !s_connecting && !s_mgr_scanning)
+            wifi_try_connect(&wl, 0, 0);
+    }
+
+    wifi_plan_in_t in = {
+        .now_ms     = now,
+        .sta_wanted = s_sta_enabled_boot && wifi_list_count(&wl) > 0,
+        .sta_up     = s_connected,
+        .sta_busy   = s_mgr_scanning || s_connecting,
+        .hold       = wifi_hold(),
+        .ap_on      = s_ap_mode,
+        .ap_clients = ap_client_count(),
+    };
+    wifi_plan_out_t out;
+    wifi_plan_tick(&s_plan, &in, &out);
+    // 掃描或連線到一半不開熱點（2026-10-20）：開熱點要換模式、把無線電定在當下的頻道，
+    // 連線中的那一次會被打斷，又多等一輪。等這一次有結果（最多 WIFI_CONNECT_TIMEOUT_MS）再開
+    if (!(out.ap_on && !s_ap_mode && in.sta_busy)) ap_apply(out.ap_on, out.ap_secure);
+    if (out.scan) start_scan();
+
+    // 頻道還沒定（掃描中、連線中、要連卻還沒連上也還沒開熱點）：ESP-NOW 先別握手
+    psu_driver_set_radio_busy(s_mgr_scanning || s_connecting ||
+                              (in.sta_wanted && !s_connected && !s_ap_mode));
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t base,
                                 int32_t id, void *data)
 {
     if (base == WIFI_EVENT) {
         if (id == WIFI_EVENT_AP_START) {
-            // AP mode is up — our IP is always 192.168.4.1
-            strncpy(s_ip_str, "192.168.4.1", sizeof(s_ip_str) - 1);
-            ESP_LOGI(TAG, "AP \"%s\" started @ %s", s_ap_ssid, s_ip_str);
-            mdns_publish(ESP_IP4TOADDR(192, 168, 4, 1));
+            // 熱點的位址固定 192.168.4.1；STA 連著的話對外仍用 STA 的位址
+            ESP_LOGI(TAG, "AP \"%s\" started (%s)", s_ap_ssid, s_ap_secure ? "WPA2" : "open");
+            if (!s_connected) {
+                strncpy(s_ip_str, "192.168.4.1", sizeof(s_ip_str) - 1);
+                mdns_publish(ESP_IP4TOADDR(192, 168, 4, 1));
+            }
+        } else if (id == WIFI_EVENT_AP_STOP) {
+            if (!s_connected) s_ip_str[0] = '\0';
+            ESP_LOGI(TAG, "AP stopped");
+        } else if (id == WIFI_EVENT_SCAN_DONE) {
+            // 事件任務只有 2.3 KB 堆疊：讀結果、挑網路、連線都交給 task_network。
+            // GET /wifi/scan 的阻塞掃描自己讀結果
+            if (s_mgr_scanning) s_scan_ready = true;
         } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+            const wifi_event_sta_disconnected_t *d = data;
+            bool was = s_connected;
+            if (s_connecting || was) netlog_add(NETLOG_WIFI_DOWN, d ? d->reason : 0, s_connecting);
             s_connected  = false;
-            s_ip_str[0]  = '\0';
-            if (!s_ap_mode) esp_wifi_connect();  // auto-reconnect (not in AP-only setup mode)
+            s_sta_ssid[0] = '\0';
+            strcpy(s_ip_str, s_ap_mode ? "192.168.4.1" : "");
+            if (s_connecting) {
+                // 這組連不上（密碼錯、訊號太弱…）：這一輪先跳過，換下一組
+                s_connecting = false;
+                if (s_try_idx >= 0) s_fail_mask |= 1u << s_try_idx;
+                s_retry_req = true;
+                s_disc_was_try = true;
+                s_disc_reason = d ? d->reason : 0;
+                s_wifi_last_reason = s_disc_reason;
+            } else if (was) {
+                s_retry_req = true;          // 斷線：馬上找一次，不等完整間隔
+                s_disc_was_try = false;
+                s_disc_reason = d ? d->reason : 0;
+                s_wifi_last_reason = s_disc_reason;
+            }
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
-        s_connected = true;
+        s_connected  = true;
+        s_connecting = false;
+        s_fail_mask  = 0;
+        strcpy(s_sta_ssid, s_try_ssid);
         snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&ev->ip_info.ip));
+        {
+            uint8_t ch = 0; wifi_second_chan_t sc;
+            esp_wifi_get_channel(&ch, &sc);
+            netlog_add(NETLOG_WIFI_UP, ch, 0);
+        }
 
         // DHCP 換過 IP 也會再進來一次，delegated hostname 的位址要跟著更新
         mdns_publish(ev->ip_info.ip.addr);
@@ -2065,6 +2760,15 @@ static esp_err_t http_sock_open(httpd_handle_t hd, int sockfd)
     if (setsockopt(sockfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)) != 0) {
         ESP_LOGW(TAG, "TCP_NODELAY failed on sock %d", sockfd);
     }
+    // 對方消失（手機出門從 WiFi 換到行動網路）時連線不會關，httpd 也沒有閒置逾時，
+    // 這條就永遠佔著一個名額。TCP keepalive：閒置 30 s 開始探測，每 10 s 一次、3 次沒回就關。
+    int idle = 30, intvl = 10, cnt = 3;
+    if (setsockopt(sockfd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one)) != 0 ||
+        setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle)) != 0 ||
+        setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl)) != 0 ||
+        setsockopt(sockfd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt)) != 0) {
+        ESP_LOGW(TAG, "TCP keepalive failed on sock %d", sockfd);
+    }
     return ESP_OK;
 }
 
@@ -2072,9 +2776,13 @@ static void start_http_server(void)
 {
     httpd_config_t cfg  = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size        = 8192;
-    cfg.max_uri_handlers  = 32;   // 目前註冊 28 個，留餘裕
+    cfg.max_uri_handlers  = 36;   // 目前註冊 32 個，留餘裕
     cfg.recv_wait_timeout = 30;   // allow slow WiFi during firmware upload
     cfg.open_fn           = http_sock_open;
+    // 名額滿了就關掉最久沒用的那條，而不是拒絕新的。沒開時（2026-10-14 前）幾支手機進出家門
+    // 留下的死連線就能把 7 個名額佔滿：之後每個新連線一 accept 就被關掉（curl: Empty reply），
+    // 網頁和 App 都連不上，MQTT 卻照常——只有重開機會好。keepalive（http_sock_open）是第二道。
+    cfg.lru_purge_enable  = true;
     s_httpd_max_sockets   = cfg.max_open_sockets;
 
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
@@ -2094,15 +2802,19 @@ static void start_http_server(void)
     httpd_register_uri_handler(s_server, &s_uri_post_ota_upload);
     httpd_register_uri_handler(s_server, &s_uri_get_manifest);
     httpd_register_uri_handler(s_server, &s_uri_get_sw);
+    httpd_register_uri_handler(s_server, &s_uri_get_i18n);
     httpd_register_uri_handler(s_server, &s_uri_get_icon);
     httpd_register_uri_handler(s_server, &s_uri_get_wifi_scan);
     httpd_register_uri_handler(s_server, &s_uri_get_history);
+    httpd_register_uri_handler(s_server, &s_uri_get_energy);
     httpd_register_uri_handler(s_server, &s_uri_get_trace);
     httpd_register_uri_handler(s_server, &s_uri_get_tracelog);
     httpd_register_uri_handler(s_server, &s_uri_post_notify_test);
     httpd_register_uri_handler(s_server, &s_uri_post_push);
     httpd_register_uri_handler(s_server, &s_uri_get_push);
     httpd_register_uri_handler(s_server, &s_uri_post_reboot);
+    httpd_register_uri_handler(s_server, &s_uri_post_ota_rollback);
+    httpd_register_uri_handler(s_server, &s_uri_post_node_upload);
     httpd_register_uri_handler(s_server, &s_uri_post_psu_pair);
     httpd_register_uri_handler(s_server, &s_uri_post_psu_pair_confirm);
     httpd_register_uri_handler(s_server, &s_uri_get_mqtt_link);
@@ -2132,35 +2844,26 @@ esp_err_t network_svc_init(void)
     snprintf(s_hostname, sizeof(s_hostname), "tes-%s",         cfg->device_id);
     snprintf(s_ap_ssid,  sizeof(s_ap_ssid),  "TES-Charger-%s", cfg->device_id);
 
-    // 兩種情況都走 AP：沒有 SSID（首次設定），或使用者主動關掉 STA。
-    // 後者保留 SSID／密碼不清除 —— 開關再打開就能直接連回去。
-    if (cfg->wifi_ssid[0] == '\0' || !cfg->sta_enabled) {
-        // No SSID: start open AP for initial WiFi configuration via POST /config
-        esp_netif_create_default_wifi_ap();
-        esp_netif_create_default_wifi_sta();   // STA interface needed for /wifi/scan
-        wifi_config_t ap_cfg = {
-            .ap = {
-                .channel        = 1,
-                .authmode       = WIFI_AUTH_OPEN,
-                .max_connection = 4,
-            }
-        };
-        size_t ssid_len = strlen(s_ap_ssid);
-        memcpy(ap_cfg.ap.ssid, s_ap_ssid, ssid_len);
-        ap_cfg.ap.ssid_len = (uint8_t)ssid_len;
-        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));   // APSTA enables scanning
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
-        s_ap_mode = true;
-        ESP_LOGI(TAG, "no SSID — AP+STA mode: %s (open)", s_ap_ssid);
+    // 熱點隨時可能要開（連不上 WiFi 時），兩個介面一開始就都建好
+    esp_netif_create_default_wifi_ap();
+    esp_netif_create_default_wifi_sta();
+    s_scan_lock = xSemaphoreCreateBinary();
+    xSemaphoreGive(s_scan_lock);
+    s_sta_enabled_boot = cfg->sta_enabled;
+    s_wifi_gen_seen    = config_svc_wifi_gen();
+
+    // 首次設定（沒記住網路）或使用者固定熱點：一開機就開不加密的熱點，跟以前一樣。
+    // 其他情況先只開 STA，連不上才由 network_svc_wifi_tick() 開熱點
+    static wifi_list_t wl;
+    config_svc_wifi_get(&wl);
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    if (wifi_list_count(&wl) == 0 || !cfg->sta_enabled) {
+        ap_apply(true, false);
+        ESP_LOGI(TAG, "%s — AP %s (open)", cfg->sta_enabled ? "no WiFi saved" : "STA off", s_ap_ssid);
     } else {
-        esp_netif_create_default_wifi_sta();
-        wifi_config_t wcfg = {};
-        strncpy((char *)wcfg.sta.ssid,     cfg->wifi_ssid, sizeof(wcfg.sta.ssid) - 1);
-        strncpy((char *)wcfg.sta.password, cfg->wifi_pass,  sizeof(wcfg.sta.password) - 1);
-        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wcfg));
-        ESP_LOGI(TAG, "STA mode: SSID=%s", cfg->wifi_ssid);
+        ESP_LOGI(TAG, "STA mode: %d network(s) saved", wifi_list_count(&wl));
     }
+    wifi_plan_init(&s_plan, (uint32_t)(esp_timer_get_time() / 1000));
     return ESP_OK;
 }
 
@@ -2177,7 +2880,8 @@ void network_svc_start(void)
         ESP_LOGW(TAG, "esp_wifi_set_ps(NONE) failed: %s", esp_err_to_name(ps));
     }
 
-    if (!s_ap_mode) {
-        esp_wifi_connect();
-    }
+    // 連線由 network_svc_wifi_tick() 處理：先掃描，挑記住的網路裡訊號最強的。
+    // 第一次 tick 前就先擋住 ESP-NOW 握手：開機掃描會路過每個頻道
+    if (s_sta_enabled_boot && !s_ap_mode) psu_driver_set_radio_busy(true);
+    s_wifi_started = true;
 }

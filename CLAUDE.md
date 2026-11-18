@@ -55,6 +55,16 @@ idf.py -p <PORT> flash monitor
 
 `sdkconfig.defaults` enables PSRAM (OPI 8MB), DIO 80 MHz flash, TWAI, USB CDC console, FreeRTOS 1 kHz tick.
 
+**A local `sdkconfig` goes stale (found 2026-10-27).** It is not in git; ESP-IDF regenerates it from
+`sdkconfig.defaults` only when it is missing, and an existing value always wins. The desktop's was older than
+the 2026-10-18 move of WiFi/lwIP into PSRAM, so it kept `ESP_WIFI_RX_BA_WIN=6` and
+`LWIP_TCP_OOSEQ_MAX_PBUFS=4` while CI (fresh every time) built with 16 and 0 — USB-flashed builds were not
+the released configuration. **After changing `sdkconfig.defaults`, delete the local `sdkconfig`** (or compare
+it with one made by `idf.py -B <tmp> -D SDKCONFIG=<tmp>/sdkconfig reconfigure`). The same day the flash
+lines were fixed: they set the derived strings (`FLASHMODE="dio"`), which Kconfig ignores, instead of the
+choices (`FLASHMODE_DIO=y`), and `ESPTOOLPY_BAUD` no longer exists in IDF 5.x (it printed `unknown kconfig
+symbol`; the flash baud rate is `idf.py -b` or `ESPBAUD`). The resulting values did not change.
+
 **Partition table (`partitions_16MB.csv`):** SPIFFS removed. App partitions maximised:
 
 | Partition | Size | Notes |
@@ -234,7 +244,7 @@ task_hal_poll --[g_display_btn_queue depth=8]-> task_display      (SETTING alway
 task_hal_poll --[g_emergency_stop atomic_bool]> task_tes_sm       (every tick, bypasses menu gate)
 task_hal_poll --[g_adc_cp_voltage / g_adc_output_voltage volatile]-> task_tes_sm
 task_tes_sm   --[g_snapshot + g_snapshot_mutex]--> task_display / task_network
-task_tes_sm   --[event_bus]--------------------> task_ota / task_notify (v3.1.0) / task_log (v3.1.0) / task_mqtt (v3.2.0)
+task_tes_sm   --[event_bus]--------------------> task_notify (v3.1.0) / task_log (v3.1.0) / task_mqtt (v3.2.0)
 task_mqtt     --[g_btn_event_queue depth=8]----> task_tes_sm       (remote cmd: start/stop via MQTT)
 display_svc   --[g_menu_open volatile bool]----> task_hal_poll    (gates button routing)
 ```
@@ -248,7 +258,6 @@ display_svc   --[g_menu_open volatile bool]----> task_hal_poll    (gates button 
 | `task_hal_poll` | 10 | **6 KB** | 10 ms | button debounce + ADC + PSU poll (incl. ESP-NOW pairing crypto) |
 | `task_display` | 4 | 4 KB | 50 ms | OLED render + LED update |
 | `task_network` | 3 | 12 KB | 100 ms | WiFi + HTTP server |
-| `task_ota` | 2 | 16 KB | event | esp_https_ota |
 | `task_notify` | 2 | 6 KB | event | push notification via webhook (v3.1.0) and to the mobile app (Expo) |
 | `task_mqtt` | 2 | 8 KB | event + 10/30 s | MQTT publish status + subscribe cmd (v3.2.0) |
 | `task_scheduler` | 2 | 4 KB | 30 s | NTP sync (pool.ntp.org, UTC+8) + charging window edge detection → g_btn_event_queue (v3.4.0) |
@@ -283,6 +292,27 @@ Long press threshold = 500 ms; auto-repeat every 100 ms while held (START/STOP o
 | SETTING | short | cycle quick SOC preset (80→95→100→80) | confirm / enter edit | confirm edit, back to NAV |
 | SETTING | long | open settings menu | — | — |
 | EMERGENCY | short | `g_emergency_stop` atomic_bool (always, never gated) | same | same |
+
+**STOP during the handshake (2026-10-17).** `stop_requested` — button, `/stop`, app, MQTT all
+arrive as it — used to be read only in CHARGING, so a started handshake could only time out
+(15/20 s, leaving a fault on screen) or be E-stopped. Now PARAM_EXCHANGE → straight to IDLE
+(nothing is closed yet; VP off, PSU current 0) and PRE_CHARGE → ENDING (the vehicle contactor,
+and after RELAY_DELAY our relay, may be closed). Both are `STOP_REASON_USER`; the IDLE path
+sets `charge_complete_latched` so beta auto-start does not re-fire while CP is still on.
+No history record and no push — the session never reached CHARGING.
+
+**Lost vehicle CAN (TES-0D-02-01 12.5, 2026-11-09, not tested on hardware).** `vehicle_status` is only the
+last 0x500 received, so with the bus gone the SM used to keep believing the vehicle still permitted charging
+— output stayed on until CP dropped or the vehicle opened its contactor, and ENDING waited 10 s for a
+"contactor open" that would never arrive. Now `task_tes_sm` (`drain_can_rx_queue`) sets
+`inputs.vehicle_can_lost` when, after the first 0x500/0x501/0x5F0 of the session (reset on IDLE →
+PARAM_EXCHANGE), none has arrived for `VEH_CAN_LOST_MS` (1 s); never in IDLE. The SM: PARAM_EXCHANGE …
+CHARGING → `FAULT_SRC_VEHICLE_TIMEOUT` with **`fault_ctx_a` = the state (1–3) and `fault_ctx_b` = `0x100 |`
+last 0x500 status**; ENDING → FINALIZE at once (not a fault). The `0x100` tells it apart from the handshake
+timeout (ctx_a = seconds waited, ≥ 15); charge history keeps only ctx_a, so the web/app title uses
+`b & 0x100 || a <= 3`. OLED `Car CAN lost` / 車輛CAN中斷, web `FAULTS[1]` and the app's `faults.ts` say so. Same
+design as the basic model (STM32 repo, simulator-verified there). Host-tested in a throwaway harness (charging
+→ fault, ending → idle, ending without loss unchanged, handshake timeout unchanged, idle ignored).
 
 ### Key Design Decisions vs V2
 
@@ -606,29 +636,29 @@ Details, and what is deliberately left undone, in the private hardware repo's CL
 Note that V1.3 is **not compatible with the shipped firmware constant**: its divider
 reads 38.954, deployed units read 30.000.
 
-**⚠️ On `main`, in no release yet.** Eight commits from 2026-09-11 to 09-13 sit on
-`main` above the v3.5.0 tag. Three of them change how the device behaves, so anything
-built from `main` is **not** what a deployed unit is running:
+**Releases and branches (updated 2026-11-18 for v3.7.0).** The version string comes from `git describe`
+(tag), not from a file — there is nothing to bump. v3.6.0 was the first release to carry the CSRF
+header requirement, MQTT TLS and ESP-IDF v5.5.5 (those were what the old "on `main`, in no release yet"
+note warned about; they have shipped since). **v3.7.0 = `dev` merged into `main`** (merge commit "Merge dev
+into main for v3.7.0", precedent `4b3e69b` for v3.6.0; `main` was an ancestor of `dev`, so it needs `--no-ff`
+to get a merge commit at all). About 50 commits since v3.6.2, among them:
 
-| | Consequence |
+| Area | What changed |
 |---|---|
-| CSRF protection on the seven state-changing endpoints | `curl` and scripts must send `X-TES-Request: 1` or get 403 — including `POST /ota/upload` |
-| MQTT TLS + `mqtt_cmd` opt-out | new NVS key, defaults to true (see **Security**) |
-| ESP-IDF v5.5.5 | CI and the dev machine; v3.5.0 itself was built with v5.5.1 |
+| OLED / UI | Chinese UI, animations, screensaver; settings menu in six category pages; web UI and push notifications in English and Chinese; completion screen returns to standby |
+| Charging | kWh stop mode; charge delivered in Ah (live, per session, per month; history migrated); STOP cancels the handshake; **vehicle CAN-loss watchdog (12.5)**; Max Current capped by the power node's rated current; measured current from the node + hard over-current stop |
+| Auto-start (Beta) | four fixes found in the PC simulator (VP kept through ENDING, stale 0x500 cleared on return to IDLE, post-session 0x5F0 ignored, PSU follows a 0 A request) and ENDING holds the main relay until current ≤ 1 A (max 0.5 s) when the PSU is commandable |
+| Scheduled charging | now marked **[Beta]** (OLED, web, this file); no functional change |
+| Network / OTA | up to 5 saved WiFi networks and a settable hotspot password; WiFi/lwIP/mbedTLS buffers moved to PSRAM; OTA rollback (automatic and on request), one OTA state for online and upload; connected-devices view and node firmware relay (`POST /node/upload`) |
+| Power node link | PSU-Link `INF`, `$CHN`, `$NET`; ESP-NOW handshake held while WiFi scans |
 
-Pushing `main` deploys GitHub Pages, which republishes `tes_charger_flash.bin` on the
-public first-flash tool — so a push is what actually puts these in front of users, tag
-or no tag. (It did, on 2026-09-15: main now builds green and the published binary
-carries the CSRF header requirement. The Releases the OTA button pulls from are still
-v3.5.0, which does not — only re-flashed units have it.)
+**Not tested on hardware at the time of the v3.7.0 merge:** the vehicle CAN-loss watchdog and its OLED/web
+text, the four auto-start fixes, the ENDING relay hold (all three verified only in the PC simulator and a host
+harness), plus the items in the private pending-verification list. Scheduled charging is Beta for that reason.
 
-**`main` carries firmware only; the V1.3 hardware work stayed on `dev`** (decided
-2026-09-15) — and since 2026-10-04 the hardware is not in this repo at all (see
-**Hardware** above). Do **not** fast-forward `main` to `dev` — pick the firmware commits across
-deliberately, as was done for the eight above and for the CI fix (`ff3a831`, a
-cherry-pick of `0794ad3`). That cherry-pick means the branches have diverged, so bringing
-`dev` over later needs a merge commit rather than a fast-forward; the workflow file is
-already identical on both sides, so it will not conflict.
+Pushing `main` deploys GitHub Pages, which republishes `tes_charger_flash.bin` on the public first-flash tool,
+so a push is what puts a release in front of users. **`main` carries firmware only** (hardware left this repo
+2026-10-04, see **Hardware**). Never fast-forward `main` to `dev` — merge with a merge commit.
 
 **Git history was rewritten on 2026-09-29 — every commit hash before that date
 changed.** The twelve prototype photos in `docs/images/` (added 2025-08-04) carried
@@ -741,19 +771,44 @@ Also: max current > 15A now blocks auto-start (SM guard + web UI warning). Stale
 
 Accessible by **long-pressing SETTING** from the status screen. **Short-pressing SETTING** cycles quick SOC preset: 80% → 95% → 100% → 80% (saves to NVS immediately).
 
+**Grouped into pages (2026-10-28, the user: one long list had become too messy).** The top level has six
+categories plus Save & Exit / Cancel; every setting lives in a category:
+
+| Page | Items |
+|---|---|
+| 充電 / Charging | Auto Volt, Max Voltage, Max Current, Stop Mode, its target (SOC / Stop V / Timer / Stop E) |
+| 自動化 / Automation | [Beta] Sched, [Beta] Auto |
+| 螢幕與燈 / Screen & light | Language, Charge anim, Screensaver, Saver style, LuxBeacon |
+| 網路 / Network | WiFi Info, AP pass, `tes-<id>` |
+| 裝置資訊 / Device info | Board, firmware version (About) — the TES's own facts only |
+| 周邊裝置 / Connected (2026-10-28) | PSU link status, node hardware revision, node firmware version string, node id (the last three from PSU-Link `INF`; an old node without `INF` shows 節點版本未知; nothing connected → only the link row). One node today; turn it into a list → one page per node when there are more |
+| 維護 / Maintenance | Reset Fault, Restart |
+
+Each page starts with `< 返回 / < Back`; **long-press SETTING inside a page also goes back**. Entering a page puts
+the cursor on its first setting; going back returns it to that category. Edits are still kept in `s_edit_*`
+and written only by the top-level Save & Exit. The header shows `設定 > <page>` (Chinese) or the page name
+(English — the 7 px bold font fits 18 characters, too few for `SETTINGS > …`). Enum order in `display_svc.c` is
+the on-screen order; `item_page()` maps items to pages.
+
 | Item | Range | Short press step | Long press step |
 |------|-------|-----------------|-----------------|
 | Auto Volt | ON / OFF | toggle | toggle |
-| Max Voltage | 40.0 V -- 120.0 V (顯示為 "V Cap" when Auto ON) | ±0.1 V | ±1 V (auto-repeat) |
-| Max Current | 1.0 A -- 100.0 A | ±0.1 A | ±1 A (auto-repeat) |
-| Stop Mode | SOC / Volt / Timer | toggle | toggle |
+| Max Voltage | 40.0 V -- 120.0 V，**V1.1/V1.2 只到 110.0 V**（顯示為 "V Cap" when Auto ON） | ±0.1 V | ±1 V (auto-repeat) |
+| Max Current | 1.0 A -- 100.0 A，**接上會回報額定電流的電源時最多到那裡**（LianMing 66 A；`psu_driver_rated_current_01a()`，網頁／App 用 `/config` `current_limit`，`POST /config` 超過就夾住） | ±0.1 A | ±1 A (auto-repeat) |
+| Stop Mode | SOC / Volt / Timer / kWh | toggle | toggle |
 | Target SOC | 20% -- 100%（Stop Mode=SOC 時顯示） | ±1% | ±5% (auto-repeat) |
-| Stop Voltage | 40.0 V -- 120.0 V（Stop Mode=Volt 時顯示） | ±0.1 V | ±1 V (auto-repeat) |
+| Stop Voltage | 40.0 V -- 120.0 V，**V1.1/V1.2 只到 110.0 V**（Stop Mode=Volt 時顯示） | ±0.1 V | ±1 V (auto-repeat) |
 | Charge Timer | 1 min -- 600 min（Stop Mode=Timer 時顯示） | ±10 min | ±30 min (auto-repeat) |
+| Stop E | 0.1 -- 20.0 kWh（Stop Mode=kWh 時顯示） | ±0.1 kWh | ±1 kWh (auto-repeat) |
 | LuxBeacon | ON / OFF | toggle | toggle |
-| WiFi Info | read-only display | — | — |
-| Scheduler | ON / OFF | toggle | toggle |
+| WiFi Info | read-only display（連著 WiFi 顯示 `IP:`，只有熱點時 `AP:`） | — | — |
+| AP pass / 熱點密碼 | 自動熱點的 WPA2 密碼（唯讀） | — | — |
+| [Beta] Sched（定時充電，v3.7.0 起標 Beta；OLED 用 `Sched` 縮寫是為了在 128 px 內放得下 `[Beta]`） | ON / OFF | toggle | toggle |
 | [Beta] Auto | ON / OFF | toggle | toggle |
+| Language | 中文 / English（兩種都用本身的語言寫，選錯也認得回去） | toggle | toggle |
+| Charge anim | All / Battery / Arrows / OFF | next / previous | same |
+| Screensaver | 5 / 15 / 30 min / OFF | next / previous | same |
+| Saver style | Turtle / Dark（Screensaver=OFF 時不顯示） | toggle | toggle |
 | Reset Fault | 手動復歸緊急停止 | confirm | — |
 | Restart | 重新啟動：**按兩次**（第一次顯示 `Restart? press again`，3 秒內再按才執行，移動游標就取消）；充電流程中顯示 `Restart (stop first)`、不可用。未儲存的設定變更會丟掉 | confirm ×2 | — |
 | About | 韌體版本 + 作者（唯讀） | — | — |
@@ -765,6 +820,49 @@ OLED status screen:
 - **SOC 模式**：第二行 `54.2V  12.3A`，第三行 `SOC:72/95%  1h23m`
 - **Volt 模式**：第二行 `54.2V/100.0V`（即時/目標電壓），第三行 `SOC:72%  1h23m`
 - **Timer 模式**：第二行 `54.2V  12.3A`，第三行 `SOC:72%  1h23m/2h00m`（已充時間/目標充電時長）
+- **kWh 模式**：第二行 `54.2V  12.3A`，第三行 `0.85/1.5kWh  1h23m`（已充入/目標＋剩餘時間；沒接 PSU 時 `~0.85/1.5kWh`，≥10 kWh 改一位小數）。SOC 放不下，網頁與 App 有
+
+### OLED: Chinese, animations, screensaver (2026-10-17)
+
+**Language** — NVS `oled_lang` (0 中文, default; 1 English). Every Chinese string is written
+`ZH("...")` (a no-op macro in `display_driver.h`); `firmware/tools/gen_oled_font.py` collects
+them and runs u8g2's `bdfconv` (compiled from the submodule on first use) to write
+`components/drivers/oled_font_zh12.c`: printable ASCII + only the ~180 characters used,
+~17 KB. **Re-run it after adding or changing a `ZH()` string** — a missing character draws as
+nothing, with no build error. The source font is **efont b12** (12 px, Unicode incl.
+Traditional Chinese, `u8g2/tools/font/bdf/b12.bdf`, BSD-style licence). Layout: Chinese is
+12 px, 10 characters per line; numbers (V, A, kWh, SOC) keep the English fonts in both
+languages. `L(en, zh)` and `text()`/`header()` in `display_svc.c` pick per language; the
+English screens are unchanged. The bench-test screen stays English.
+
+**Animations** (display task, every 50 ms, 100 ms per frame):
+
+| Where | What | Setting |
+|---|---|---|
+| Boot (Auto Volt on) | lightning blinks, dots after 偵測電壓 / Voltage cycle — `main.c` redraws every 100 ms while `auto_volt_boot_step()` runs | always |
+| CHARGING | battery icon top right fills from the SOC segment upward; a row of `>` under the voltage line flows right (lines 3 and 4 move down 8 px) | NVS `oled_anim`: 0 both (default), 1 battery, 2 arrows, 3 off |
+| Charge complete | IDLE + `led_state == COMPLETE`: check mark drawn in 1.2 s, then SOC / duration / kWh of that session (latched while CHARGING — the snapshot zeroes them in IDLE). Shown for **1 minute, or until any key is pressed** (the user found "press SETTING to go back" awkward); a SETTING press used for that does not also cycle the SOC preset. It returns to the normal standby screen, which shows the charge target (`SOC:0/95%`); replacing that line with a last-session summary was tried and dropped — the user wants to see the settings | always |
+| IDLE | whole screen offset by 1 px, four positions, one per minute (`display_driver_set_offset()`) — burn-in | always |
+| Fault | never animated | — |
+
+**Screensaver** — NVS `ss_min` (0 off, 5 default, 15, 30) and `ss_style` (0 turtle, 1 dark).
+Entered in IDLE (standby, completion or a fault left on screen) after `ss_min` minutes with no
+activity: button state, SM state, CP state, menu, pairing, bench test. Shows a two-line block
+— state + clock (once NTP has synced), PSU voltage + "按鍵喚醒 / any key" — that moves corner
+every minute; "turtle" adds a small turtle swimming across with bubbles. **The key that wakes
+it does nothing else:** `task_hal_poll` swallows START/STOP/SETTING pressed while
+`g_screen_saver` is set until released and raises `g_screen_wake`; E-STOP is never swallowed.
+Any SM change (plug-in, remote start, fault) wakes it by itself.
+
+All four settings: OLED menu (Language / Charge anim / Screensaver / Saver style, after
+`[Beta]Auto`), `GET/POST /config` (`oled_lang`, `oled_anim`, `ss_min`, `ss_style`), the web
+UI's 🖥 螢幕 card and the app's 螢幕 page. Web and app hide them on firmware that lacks the
+fields.
+
+**Checking the screens without hardware:** compile `display_svc.c` + `display_driver.c` +
+u8g2 + the font on the PC with stub headers and dump `u8g2_GetBufferPtr()` (remember the
+panel is mounted with `U8G2_R2`: rotate 180° to get what the user sees). That is how the
+2026-10-17 layouts were checked; the harness lives outside the repo.
 
 Web UI voltage/SOC display mirrors OLED: Volt mode shows `voltage / stop_voltage`; SOC mode shows `soc% / target_soc%`; Timer mode shows single voltage and reference SOC only.
 
@@ -803,6 +901,37 @@ it; before `CAP` arrives they return true and an unsupported node answers `ACK 2
 **The state machine does not use node type or capabilities yet** — that is the next
 step (measured current in 0x509, following a manual current knob, over-current stop).
 
+**Measured current (2026-10-17).** `tes_sm_inputs_t` gained `current_measured` / `measured_current` /
+`psu_commandable`. `task_tes_sm` sets `current_measured` when the node declares `PSU_CAP_REPORT_I` and the
+latest `ST` has `PSU_ST_I_VALID` — LianMing, or a current-only **meter node** (`PSU_NODE_METER`, planned as
+an optional UART add-on for knob power supplies: reports current only, ≤ 15 A, rated current 15 A in `CAP`,
+so Max Current is capped at 15 A by the mechanism below). With it:
+- 0x509, the live display and the session energy use the measured current (no PSU / not measured: as before —
+  PSU current when the PSU reports a voltage, else the Max Current setting).
+- **Hard over-current**: measured > Max Current + 1.5 A for 1 s → `FAULT_SRC_OVER_CURRENT` (0x508 bit1, device
+  abnormal). Only when the PSU cannot be commanded (no `PSU_CAP_SET_I`) — a commanded PSU's current is ours.
+  Measured above the vehicle's request is **not** stopped; the vehicle decides.
+- `isense_check` (`services/isense_check.c`): vehicle asks ≥ 2 A but the measured current stays < 0.3 A for
+  10 s (a shunt wired backwards reads 0) → the reading is distrusted until reboot (`/status` `isense_suspect`).
+- Output voltage everywhere goes through `output_voltage()`: PSU voltage only when it is > 0, else the ADC. The
+  over-voltage end check used to take the PSU voltage whenever the PSU was connected, so a current-only node
+  (voltage 0) would have disabled it.
+Nothing about this is in the settings yet (decided 2026-10-17); `/status` has `current_measured`. The OLED,
+web `FAULTS` and the app's `faults.ts` describe fault 10. Host-tested in the session that wrote it.
+
+**Except the current ceiling (2026-10-17).** `psu_driver_current_cap_01a()` = min(the node's
+rated current from `CAP` `imax`, its available power from `PWR` `pmax` ÷ output voltage). The
+voltage is the node's measured output while it is outputting, else Max Voltage (the VLIM2 sent to
+the vehicle) — so a low-voltage vehicle gets more current, and the 0x508 figure during the handshake
+is conservative. `task_tes_sm` feeds `min(Max Current setting, cap)` into the SM as
+`max_current_01a`, updated only when it moved by 0.5 A so 0x508 does not jitter; no PSU, or a node
+that reports neither → the setting as before (every unit in the field). The node clamps again on its
+side with its own measured voltage. `/status`: `psu_ac_v`, `psu_pmax_w`, `psu_ac_limit_a`,
+`psu_ac_src` (0 unknown, 1 outlet setting, 2 AC charging station — reserved for J1772 / Type-2 on
+the node), `psu_power_current`, `psu_power_limited`; the web status card and the app show them as
+可用功率. The **Max Current setting** itself can only go up to the node's rated current (`current_limit` in `/config`; decided 2026-10-17 — the power limit stays automatic, so a low-voltage vehicle still gets more). LianMing: 1.3 kW on 110 V, 6 kW on 220 V (by band), outlet limit (default 15 A) set on the LianMing,
+module 60 A rated / 66 A max — see that repo's **Available power**.
+
 **`psu_status_t` kept its first five fields** (`voltage`, `current`, `connected`, `rssi`,
 `fail_streak`) with the same meaning, so `task_tes_sm`, `display_svc` and `network_svc`
 did not change. Everything after them (node identity, last `ST`, `SET`/`ACK` sequence,
@@ -831,6 +960,16 @@ talking, so an empty UART stays silent.
 | RSSI warn threshold | −80 dBm | logs LOGW on threshold crossing |
 
 `psu_status_t` new fields: `rssi` (last received dBm, 0 for UART), `fail_streak` (consecutive send failures, 0 for UART).
+
+**`$NET` (2026-10-26):** once linked, `psu_driver` also sends PSU-Link `$NET,<bssid>,<ssid>` — the access
+point the STA is connected to, or this unit's own hotspot when only that is up (`current_network()`) — on change,
+after every re-handshake and every 30 s. The LianMing keeps it and, after a drop or a reboot, scans once for that
+network's channel instead of hopping channel by channel (see the LianMing repo's CLAUDE.md).
+
+**Link-lost LED:** paired over ESP-NOW but not connected → in STANDBY the red LED flashes **0.1 s every second**
+(0.1 s on / 0.9 s off; `led_driver.c` `psu_warn`). It was a 0.1 s flash every 5 s until 2026-10-22 — the user could
+not tell at a glance that the PSU had dropped; a 50 % blink was tried the same day and the user chose the short
+flash, so it does not look like any other pattern. Solid red stays the fault indication.
 
 **Transport selection** (`psu_transport` NVS key, default 0=UART):
 - `PSU_TRANSPORT_UART=0`: UART pins 43/44, always available
@@ -891,8 +1030,14 @@ Config namespace `"tes_cfg"`. See `config_svc.c` for the full list; keys explici
 | `stop_m` | uint32 | 0 | Stop mode: 0=SOC, 1=Volt, 2=Timer |
 | `stop_v` | uint32 | 1000 | Stop voltage × 10 (i.e. 100.0 V) |
 | `timer_m` | uint32 | 120 | Charge timer (minutes, 1–600) |
+| `stop_e` | uint32 | 1000 | Energy stop target (Wh, 100–20000), stop mode 3 |
+| `oled_lang` | uint32 | 0 | OLED language: 0 中文, 1 English |
+| `oled_anim` | uint32 | 0 | Charging animation: 0 battery+arrows, 1 battery, 2 arrows, 3 off |
+| `ss_min` | uint32 | 5 | Screensaver delay in minutes: 0 (off), 5, 15, 30 |
+| `ss_style` | uint32 | 0 | Screensaver style: 0 turtle, 1 dark |
 | `notify_url` | str[128] | "" | ntfy/webhook URL; empty = disabled |
 | `push_v2` | blob[4×100] | empty | Mobile-app phones: Expo push token, name, registration time (`push_svc`, not in `charger_config_t`; migrated from the older token-only `push_toks`) |
+| `push_lang` | blob[4] | all 0 | Notification language per `push_v2` slot: 0 中文, 1 English (missing = all Chinese) |
 | `chg_mark` | u32 | 0 | Charging-in-progress mark for the post-reboot notice: `0x100 \| start SOC`, 0 = not charging |
 | `mqtt_url` | str[128] | "" | MQTT broker URL; empty = disabled |
 | `mqtt_topic` | str[64] | "" | MQTT topic prefix |
@@ -906,17 +1051,19 @@ Config namespace `"tes_cfg"`. See `config_svc.c` for the full list; keys explici
 | `psu_mac` | blob[6] | — | ESP-NOW peer MAC (PSU 的 MAC 地址，配對後寫入）|
 | `psu_ltk` | blob[32] | — | ESP-NOW 配對的長期金鑰。**秘密**：不進 `charger_config_t`（那個結構會被 `GET /config` 整包送出），只經 `config_svc_get_psu_ltk()` 讀。有 `psu_mac` 沒有 `psu_ltk` = 舊版配對，需重新配對 |
 | `sta_en` | bool | **true** | false = 固定 AP 模式但保留 SSID／密碼。預設必須為 true，否則 OTA 上來的舊機器會全部掉進 AP 模式 |
+| `wifi_nets` | blob[485] | — | 記住的 WiFi（`wifi_list_t`，最多 5 組，最新的在前）。沒有就從 `wifi_ssid`／`wifi_pass` 搬；第一組會寫回那兩個鍵 |
+| `ap_pass` | str[64] | 隨機 10 碼 | 連不上 WiFi 時自動熱點的 WPA2 密碼（首次設定的熱點仍不加密） |
 | `dev_name` | str[24] | "" | 裝置顯示名稱；空 = 顯示 `TES Charger <id>`。不影響主機名 |
 | `sess_seq` | uint32 | 0 | (namespace `tes_hist`) 充電 session 流水號，供 trace_svc 使用 |
 
-Charge history: namespace `"tes_hist"`, blob key `"log"` (**484 bytes**, 20 × `charge_session_t` circular buffer). Blob length is the version check — changing `charge_session_t` discards existing history by design (see Charge Session History).
+Charge history: namespace `"tes_hist"`, blob key `"log"` (**644 bytes**, 20 × `charge_record_t` circular buffer; the 564- and 484-byte older formats are migrated on boot). Same namespace: `"energy"` (868-byte monthly totals, `energy_book_t`; the 580-byte one without Ah is migrated), `"eff"` (u32, PSU efficiency % for the cost estimate, default 90) and `"price"` (u32, NT$/kWh × 100, 0 = no cost estimate). See Charge Session History.
 
 ---
 
 ## Feature Summaries
 
 ### Auto-Voltage
-NVS key `auto_v`. Overrides `max_voltage` in RAM only (NVS not written), 40–120 V. Logic in
+NVS key `auto_v`. Overrides `max_voltage` in RAM only (NVS not written), 40 V up to the board's limit. Logic in
 `services/auto_volt.c` — pure, data in / data out (2026-10-06; it used to wait 1 s and read once):
 
 - **Boot** (`main.c`, boot logo "Auto Setting Voltage..." on the OLED): sample every 100 ms, use
@@ -935,11 +1082,30 @@ NVS key `auto_v`. Overrides `max_voltage` in RAM only (NVS not written), 40–12
   own over-voltage threshold. A spike read as the maximum would loosen that protection; a
   low value is the safe direction (worst case a "voltage too low" fault).
 
+**Per-board voltage ceiling (2026-10-15).** V1.1/V1.2 read at most ~114 V (see **What V1.3 needs
+from the firmware** §3), so on those boards Max Voltage, Stop Voltage and Auto Volt stop at **110 V**
+(4 V of margin); V1.3 keeps 120 V. The value lives in `BOARD_REVS[].max_01v` (`adc_driver.c`) and is
+exposed as `adc_driver_board()->max_volt_01v`, `/config` and `/status` `voltage_limit`. A stored value
+above it (old boards could be set to 120 V) is clamped and written back once at boot (`main.c`);
+`POST /config` caps 110–120 V at the limit instead of dropping the field, and the OLED menu and the web
+inputs simply stop at it — no extra message, by the author's choice. Auto Volt treats a reading up to
+2 V over the limit as read error and uses the limit; **more than 2 V over** means the supply itself is
+set too high: the reading is not used and is reported as `/status` `psu_over_volt` (V, 0 = none), shown
+on the web status card, in the app, and on the OLED's bottom line in IDLE (`!PSU 113.4V>110V`). It is
+re-evaluated every second in IDLE, so turning the knob down clears it.
+
 ### Stop Mode
-Three mutually exclusive termination conditions (NVS key `stop_m`). SM checks in `run_monitoring()`:
+Four mutually exclusive termination conditions (NVS key `stop_m`). SM checks in `run_monitoring()`:
 - `STOP_MODE_SOC=0`: BMS SOC ≥ target_soc
 - `STOP_MODE_VOLTAGE=1`: output voltage ≥ stop_voltage_01v/10.0 (NVS key `stop_v`)
 - `STOP_MODE_TIMER=2`: charge_elapsed_ms ≥ charge_timer_min × 60000 (NVS key `timer_m`)
+- `STOP_MODE_ENERGY=3` (2026-10-17): energy delivered this session ≥ `stop_energy_wh` (NVS key
+  `stop_e`, Wh, 100–20000, default 1000) → `STOP_REASON_ENERGY` (7), counted as a completed charge
+  (green LED). The energy is `task_tes_sm`'s V×I sum, passed in as `session_energy_wh`. **Without a
+  PSU link it is an estimate** (current = Max Current setting), and when the BMS tapers it reads high,
+  so the session may stop early — never late; SOC 100 % and the BMS still stop it. The web UI and app
+  say so, the OLED prefixes the number with `~`. Both enum values were appended to TES-Protocol
+  (`eb72b20`). REST/MQTT carry `stop_energy` in **kWh** (one decimal).
 
 Voltage source is PSU-reported; ADC fallback if PSU standby.
 
@@ -974,9 +1140,37 @@ before each update for edge detection.
 | Hardware emergency button | No auto-recovery; requires Reset Fault |
 | Vehicle 0x5F0 emergency | 5 s (separate path, unchanged) |
 
-After charge complete: clears `charge_complete_latched` only when CP is OFF for 2 consecutive ticks **and** `last_can_permit` is reset. In FAULT: VP relay stays ON (`out->vp_relay = in->auto_start_enabled`) so vehicle can re-signal after recovery.
+After charge complete: clears `charge_complete_latched` only when CP is OFF for 2 consecutive ticks **and** `last_can_permit` is reset.
 
-### Scheduled Charging
+**Four auto-start bugs found in the PC simulator and fixed (2026-11-09, private TES-Simulator repo; not tested
+on hardware).** The simulator runs this `tes_sm.c` unchanged against a virtual vehicle that follows the spec's
+vehicle flow (and the iE125's post-charge 0x5F0):
+1. **Endless restart after a completed charge.** ENDING/FINALIZE switched VP off and IDLE switched it back on — to
+   the vehicle that is unplug-and-replug, so it woke and asked again, and CP reading 0 V meanwhile had cleared the
+   latch. A full battery was restarted every few seconds. ENDING and FINALIZE now keep VP on in auto mode, as IDLE
+   and FAULT already did.
+2. **STOP (or unplugging) restarted the charge within 10 ms.** In IDLE the last 0x500 of the session (permit = 1)
+   was still in `inputs.vehicle_status`, so once the latch cleared it counted as a fresh permit edge — even with the
+   gun out (CP 0 V). `task_tes_sm` now clears `vehicle_status`/`vehicle_params` whenever a session returns to IDLE.
+3. **The iE125's post-charge 0x5F0 became a real emergency.** The guard relied on `charge_complete_latched`, but
+   the vehicle releases CP before sending it, which clears the latch first → EMERGENCY → VP off → wake → bug 1.
+   The SM now also ignores vehicle 0x5F0 for `POST_SESSION_5F0_MS` (15 s) after any session returns to IDLE
+   (`session_end_ms`), and in FAULT (outputs are already off; escalating only overwrote the real fault reason).
+4. **(both modes, with a PSU link) the PSU did not follow a 0 A request in CHARGING.** It updated only for
+   `bms_req > 0`, so when the vehicle asked for 0 A to stop, the LianMing stayed at the last value and the vehicle
+   opened its contactor under load after its timeout. It now follows the request down to 0 (ENDING already sent 0 A).
+5. **(both modes) the main relay opened under load at every end.** ENDING set the PSU to 0 A and opened the relay
+   in the same tick. With a commandable PSU it now keeps the relay closed until the measured current (else the PSU's
+   reported current) is ≤ `ENDING_RELAY_I_A` (1 A), at most `ENDING_RELAY_WAIT_MS` (500 ms), and never re-closes it
+   in that ENDING (`ending_relay_open`). A knob PSU (not commandable) cannot be brought down, so its relay still
+   opens at once. Faults and emergencies still open it immediately.
+Left as is, to decide: after a hardware E-stop and Reset Fault in auto mode, the vehicle (which lost VP in
+EMERGENCY) wakes again and charging restarts by itself. A 1.5 s `fault_flags = 0x01` right after CHARGING (the
+suspected beta bug) is absorbed by the existing 2 s grace. In FAULT: VP relay stays ON (`out->vp_relay = in->auto_start_enabled`) so vehicle can re-signal after recovery.
+
+### Scheduled Charging — **[Beta] since v3.7.0**
+Marked Beta the same way as Auto (OLED `[Beta]Sched:` / `[Beta]定時充電:`, web badge on the 定時充電 card): no
+real-vehicle verification yet, and in-window start/stop with `EVT_BUTTON_START` has not been exercised on hardware.
 NVS keys: `sched_en`, `sched_start` (minutes from midnight 0-1439), `sched_stop_en`, `sched_stop`. NTP via `pool.ntp.org`, timezone CST-8. Task wakes every 30 s; uses edge-crossing detection on minute window to send `EVT_BUTTON_START`/`EVT_BUTTON_STOP` to `g_btn_event_queue`. Overnight windows (e.g. 23:00–06:00) supported. On first NTP sync: if already in window, fires START immediately. `/status` includes `ntp_synced` + `local_time` (populated by `scheduler_svc_get_time_info()`).
 
 ### Webhook / ntfy Push Notification
@@ -999,6 +1193,15 @@ containing `DeviceNotRegistered` removes that token. Buffers are heap-allocated 
 has 6 KB of stack — check its `stack free` in `task_monitor` after the first real push.
 A token can only push to the phone it came from, so it is not treated as a secret.
 
+**Each phone gets its own language (2026-10-17).** `POST /push` `add` takes `"lang":"zh"|"en"` (the app
+sends the language it is displaying, and re-registers when that changes); omitted = unchanged, a new
+phone without it is Chinese. It is kept per slot in a separate 4-byte NVS blob `push_lang`, so
+`push_v2` kept its format and a unit upgrading by OTA simply has every phone on Chinese. `GET /push`
+reports `lang` per phone. Every `notify_svc_broadcast()` call passes both texts (`title_zh, msg_zh,
+title_en, msg_en`), and `boot_notice_build()` takes an `en` flag and is built once per language at
+boot. `notify_url` (webhook / ntfy) has no language and stays Chinese. Data-only pushes (live progress)
+carry no text, so they are unaffected — the app formats those in its own language.
+
 **Notice after a reboot (`boot_notice.c`, host-tested).** A panic, watchdog, brownout or power cut gives the
 firmware no chance to say that charging stopped. So `task_notify` writes NVS `chg_mark` (`0x100 | start SOC`)
 when charging starts and clears it when charging ends normally — one write each per session. On boot
@@ -1009,16 +1212,46 @@ every 5 s), then the mark is cleared — unless a new session has already starte
 
 **Live charging progress for the app (Android Now Bar / Live Updates).** While CHARGING, `task_notify`
 wakes every 5 s (`LIVE_POLL_MS`) even without events and sends a *data-only* push (no title/body,
-`ttl` 300 s) to registered phones — `{"k":"live","id","m","p","soc","tsoc","v","sv","el","tm","rem","w"}`,
+`ttl` 300 s) to registered phones — `{"k":"live","id","m","p","soc","tsoc","v","sv","el","tm","rem","w","e","se"}`
+(`e`/`se` = delivered / target Wh, for stop mode 3),
 voltages in 0.1 V, all integers so no `%f` on the 6 KB stack. `p` is the progress the user asked for,
 **by stop mode**: SOC → soc ÷ target, voltage → from the voltage at charge start to the stop voltage,
-timer → elapsed ÷ set time (`live_progress.c`, pure C, host-tested). A push goes out when `p` changes,
+timer → elapsed ÷ set time, energy → delivered ÷ target (`live_progress.c`, pure C, host-tested). A push goes out when `p` changes,
 at most once per 30 s (`live_should_send`); leaving CHARGING sends `{"k":"live_end","id","r"}` so the
 app clears its ongoing notification. The app builds the notification itself in a background task — the
 firmware never sends display text for it, and `notify_url` does not get these.
 
 ### Charge Session History
-`task_tes_sm` accumulates V×I during CHARGING (`energy_wh += V*A/360000.0f` per 10 ms tick). Publishes `EVT_SESSION_COMPLETE` with `charge_session_t` (**24 bytes**). `log_svc` stores last 20 sessions as NVS blob (`session_log_t` = 4 + 20×24 = **484 bytes**).
+`task_tes_sm` accumulates V×I during CHARGING (`energy_wh += V*A/360000.0f` per 10 ms tick) and, since 2026-10-22, the current alone (`ah += A/360000.0f`). Publishes `EVT_SESSION_COMPLETE` with a `session_event_t` (`log_svc.h`, **36 bytes**): a `charge_record_t` — `charge_session_t` plus `start_epoch` and `ah` — and the start uptime. `log_svc` stores the last 20 records as an NVS blob (`session_log_t` = 4 + 20×32 = **644 bytes**).
+
+**Ah (2026-10-22).** Charge delivered in Ah, next to Wh everywhere energy is shown — the user wanted it
+without cluttering the UI, so it is never a column or a chart of its own: a small grey second line under
+the Wh figure (live card, history row; same in the app via `Metric`'s `sub`), and in the monthly header
+`本月充入 9.87 kWh（117 Ah，7 次）` plus the bar tooltip. Not on the OLED. Battery-health estimation from
+Ah ÷ ΔSOC was discussed and **not** done: TES gives SOC only, and whether the BMS's SOC reflects ageing is
+unknown (test on an aged pack first). Live value: `tes_snapshot_t` lives in the TES-Protocol submodule, so
+it is not extended — `task_tes_sm` writes `volatile float g_session_ah`, read by `/status` `ah` and MQTT
+`ah`. Records from before have no Ah: stored as `ah = -1`, `/history` then **omits** `ah` and the UI shows
+Wh only (never "0 Ah"). Months: `energy_month_t` gained `ah` and `ah_sessions`; `/energy` reports both, and
+the UI shows a month's Ah only when `ah_sessions == sessions` (the month of the upgrade would read low).
+Estimated sessions (no PSU) are estimated in Ah too, as in Wh.
+
+**Start time (2026-10-17).** `start_epoch` is the Unix time CHARGING was entered. It is wrapped
+around `charge_session_t` in `log_svc.h` rather than added to `tes_types.h`, because that header is
+the TES-Protocol submodule shared with two other repos that never use the struct. Not synced at
+the start but synced by the end → back-computed from the uptime. Still not synced at the end →
+saved as 0 and kept on a RAM pending list; `task_log` wakes every 30 s and dates them once the
+clock is set (same boot only, same `esp_timer` base). After a reboot they stay undated.
+
+**Monthly totals (`energy_month.c`, pure, host-tested).** Only 20 records are kept, too few for
+a month view, so `log_svc` also adds every session to a per-month book: up to 36 months, oldest
+dropped, months in UTC+8 by integer date math (no TZ dependency). Each month holds `wh`,
+`est_wh` (sessions with `energy_estimated` — no PSU, current = Max Current setting), and the two
+session counts; `undated` counts sessions that never got a start time. `GET /energy` returns it
+with the cost settings. **This is energy into the battery (DC), not the electricity bill**: the
+web UI and app divide by the PSU efficiency and multiply by the price only when a price is set,
+and draw the estimated part lighter. Records migrated from the old format have no date and are
+not in the book (and not counted as undated).
 
 Key types in `tes_types.h`:
 ```c
@@ -1037,17 +1270,20 @@ typedef struct {
 } charge_session_t;          // 24 bytes — exactly charger_event_t.payload's limit
 ```
 
-**⚠️ This struct is at the payload ceiling.** `charger_event_t.payload` is 24 bytes and
-`task_tes_sm.c` `memcpy`s the whole struct into it; a `_Static_assert` at that call site
-blocks any further growth at compile time. To add a field, widen the payload first.
+**⚠️ `session_event_t` fills the payload.** `charger_event_t.payload` went 24 → 32 bytes on
+2026-10-17 for it (8 subscribers × 8-deep queues = +512 bytes of internal RAM), and 32 → 36 on
+2026-10-22 for `ah` (+256); `_Static_assert`s in `task_tes_sm.c` and `log_svc.c` block further growth.
+Widen the payload first.
 
-**⚠️ Changing this struct's size discards existing history.** `log_svc_init()` compares
-the stored blob length against `sizeof(session_log_t)` and starts fresh on mismatch —
-deliberate, since reinterpreting old records at the new stride misaligns every field.
-There is no migration path; write one if history ever needs to survive.
+**Changing the record size needs a migration.** `log_svc_init()` checks the stored blob length;
+the 564-byte dated format (`session_log_v2_t`, Ah −1) and the 484-byte `charge_session_t` format
+(`session_log_v1_t`, start time 0, Ah −1) are converted so an OTA keeps the history; the 580-byte
+month book (`energy_book_v1_t`) likewise (Ah 0, `ah_sessions` 0). Anything else unrecognised starts
+fresh. Next time the record changes, add another branch there rather than discarding.
 
 `GET /history` returns newest-first JSON array (max 20 entries), each with a
-`session_id` linking to the trace buffers below, plus `fault_source` / `fault_ctx_a`.
+`session_id` linking to the trace buffers below, plus `fault_source` / `fault_ctx_a` and
+`start_epoch` (0 = unknown; shown as the 日期 column).
 The web UI renders those through the same `FAULTS[]` table as the live fault panel, so
 a fault stop reads "充電槍鬆脫" rather than a bare "故障".
 
@@ -1093,7 +1329,9 @@ up afterwards. Three pieces make that work:
    raised*, meaning defined per `fault_source` (see the enum comments). The state machine
    only records numbers; `tes_protocol` does no string formatting.
 3. **Display layers format them.** This turns "Code:0x01" into "車輛要求 72.0 V，但最大電壓
-   設定只有 60.0 V → 把最大電壓調到 72.0 V 以上".
+   設定只有 60.0 V → 請換用 72.0 V 以上的電源". (Until 2026-10-17 it said "raise Max Voltage to 72.0 V";
+   that was wrong advice — Max Voltage is VLIM2, the vehicle's over-voltage threshold, and must match what
+   the PSU really outputs. Not enough voltage means not enough PSU.)
 
 `enter_fault(sm, out, tick_ms, src, ctx_a, ctx_b)` — every call site must state its context.
 
@@ -1103,9 +1341,8 @@ the iE125 sends 0x5F0 after every normal charge end, so a red alarm there would 
 The panel shows whenever `fault_source > 0`; the old condition also required `fault_flags`,
 which hid every fault that doesn't set one (PSU lost, CP lost, voltage limit).
 
-OLED keeps English — u8g2 `*_tr` fonts are ASCII-only and adding a CJK font is a large
-change — but now shows a two-line description plus the context values, with the raw code
-demoted to a footnote.
+The OLED shows a two-line description plus the context values, with the raw code demoted to
+a footnote — in Chinese or English (`oled_lang`, see **OLED: Chinese, animations, screensaver**).
 
 **Visibility is keyed to `fault_source`, never `fault_latched` (v3.5.0).** The SM clears
 `fault_latched` when FAULT auto-recovers — after `fault_timeout_ms`, which is 10 s for most
@@ -1146,8 +1383,12 @@ drop the record on failure — tracing must never delay the 10 ms SM tick.
 
 `t_ms` is uptime ms for events and session-relative ms for samples; both use the same
 `esp_timer` base as `platform_tick_ms()`, so `event.t_ms − session.start_uptime_ms`
-gives session-relative time. `epoch_s` is 0 until NTP syncs, in which case the web UI
-falls back to `+MM:SS.mmm` relative timestamps.
+gives session-relative time. `epoch_s` is recorded as 0 until NTP syncs. Since 2026-10-17
+`/trace` (`start_epoch`) and `/tracelog` back-fill those zeros **at read time** once the clock
+is set: `now − (uptime_now − t_ms)` (`trace_epoch_backfill()` in `network_svc.c`). That is
+exact because traces live in RAM and so always belong to the current boot, on the same
+`esp_timer` base. The web UI's `開機 +…` / `+MM:SS.mmm` fallback now only shows while the
+unit has still not synced.
 
 **Web UI** — the chart and log live *inside each charge-history row*: clicking a row
 expands an inline detail panel holding that session's curve + log, fetched lazily on
@@ -1170,9 +1411,23 @@ request overlaid as a dashed line; SOC is fixed 0–100 %. Hand-written SVG:
 **no CDN libraries**, since AP mode has no internet access.
 
 ### MQTT Remote Monitoring
-NVS keys: `mqtt_url` (empty = disabled), `mqtt_topic`. Publishes `{prefix}/status` every 10 s (CHARGING) or 30 s (other), immediately on state change. LWT: `{"state":"offline"}` retained. Subscribes `{prefix}/cmd` QoS 1 for `{"cmd":"start"/"stop"}` → `g_btn_event_queue`. Uses ESP-IDF `esp-mqtt` component. `GET /mqtt/link` returns Cloud PWA URL with broker/topic in fragment.
+NVS keys: `mqtt_url` (empty = disabled), `mqtt_topic`. Publishes `{prefix}/status` every 10 s (CHARGING) or 30 s (other), immediately on state change. LWT: `{"state":"offline"}` retained. Subscribes `{prefix}/cmd` QoS 1 for `{"cmd":"start"/"stop"}` → `g_btn_event_queue`. The status JSON
+carries `stop_mode` and `stop_energy` (kWh, 2026-10-17, so the app and Cloud PWA can show delivered / target
+remotely; buffers went 384 → 448 bytes) and `remote_cmd` (= `mqtt_cmd_enabled`, 2026-10-14) so the app can tell from outside the LAN
+whether commands will be heeded; the subscription itself only changes on reconnect, so after toggling
+the setting the two can disagree until a reboot. Uses ESP-IDF `esp-mqtt` component. `GET /mqtt/link` returns Cloud PWA URL with broker/topic in fragment.
 
 **Cloud PWA** (`docs/monitor.html`): MQTT.js via WebSocket, config from URL fragment (`#b=host&p=wsport&t=prefix`); stored in `localStorage` after first use. GitHub Pages (HTTPS) → Service Worker works → offline caching valid.
+
+**It is the iPhone users' remote control** until the mobile app ships on iOS, so since 2026-10-14 it
+matches the app: start asks for confirmation; commands are published with `retain:false` explicitly (a
+retained start would fire on every reconnect of the charger); the buttons follow the state (start only
+when idle, stop only while a session runs, both off when the link or the charger is offline); and
+`remote_cmd` in the status disables them with an explanation when it is false — when absent (firmware
+before v3.6.2) a note says commands may be ignored. If the state has not moved 20 s after a command
+the page says the charger did not react. iOS gets `apple-touch-icon` (`docs/monitor-icon.png`, copied
+to Pages by the workflow) and, in Safari, a tip to add it to the home screen **before** entering the
+credentials — a home-screen web app has its own storage, separate from Safari's.
 
 **WebSocket must be wss, and cloud brokers need credentials (fixed 2026-10-14).** The PWA lives on
 GitHub Pages (HTTPS), where browsers block plaintext `ws://` as mixed content — yet it connected with
@@ -1199,8 +1454,10 @@ interfaces the app relies on stable:
   `X-TES-Request`. `POST /config` range checks must stay in step with the app's copy. The `/status`
   fault fields (`fault_source`, `fault_ctx_a/b`) are explained by a copy of the `FAULTS` table — add a
   fault source here, add its text there.
-- **Remote (read-only):** MQTT `{prefix}/status` and the LWT `{"state":"offline"}` — see MQTT Remote
-  Monitoring. The app does not send `{prefix}/cmd`; remote start/stop waits for authentication.
+- **Remote:** MQTT `{prefix}/status` and the LWT `{"state":"offline"}` — see MQTT Remote Monitoring.
+  Since app 0.4.0 (2026-10-14) the app also sends `{prefix}/cmd`, but only when its broker needs a
+  username/password and the status says `remote_cmd: true` — the broker's credentials are the only
+  authentication the command has.
 - **Push:** `POST /push` and the Expo send in `push_svc` — see Webhook / ntfy Push Notification.
 
 Renaming or removing a field in any of these breaks installed apps; add fields instead.
@@ -1219,7 +1476,43 @@ Renaming or removing a field in any of these breaks installed apps; add fields i
 
 ## Known Technical Debt
 
-### 🔴 Unresolved: `/control` throughput collapses after 1–2 loads
+### 🟡 Half solved (2026-10-18): internal RAM starvation fixed; sending is still slow
+
+Measured with `/hw.json` (the procedure below) on three units:
+
+| | stock `sdkconfig` | + WiFi/lwIP in PSRAM | + mbedTLS in PSRAM too |
+|---|---|---|---|
+| internal RAM free, idle | ~97 KB | ~81 KB | **~113 KB** |
+| lowest since boot | 17.5 KB; **276 bytes** on a unit doing a GitHub OTA with MQTT TLS up | ~40 KB | **~70 KB** |
+| 1.56 MB `POST /ota/upload`, unthrottled | stalled at 58 % / 88 % (~4.5 KB/s) | — | **11.5 s, 136 KB/s** |
+| `/control` (121 KB) ×10 | 8–49 KB/s | 5–72 KB/s | 3–311 KB/s, some timeouts |
+| TIME_WAIT / active PCBs | 0 / ≤ 6 of 16 | | |
+
+- **Receiving was internal RAM.** At 276 bytes free the HTTP server stopped accepting connections (ping
+  still answered), OTA from GitHub stalled at 14 %, and a restart request did not complete. The fix is
+  `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` + `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC` in `sdkconfig.defaults`
+  (app config only — reaches deployed units by OTA). MQTT over TLS checked working with it.
+- **Hypothesis 2 is ruled out**: TIME_WAIT stayed 0 and active PCBs ≤ 6 throughout.
+- **Sending (`/control`) is still slow and RAM is not why** — with 70 KB to spare it still stalls in roughly
+  1 s steps, which looks like retransmission timeouts. Not diagnosed yet. Two things are known to make it
+  worse: `LWIP_TCP_SND_BUF` / `TCP_WND` were 5760 (4 segments) — **raised to 14400 (10 segments, receive mailbox 12)
+on 2026-10-20**, affordable because lwIP buffers are in PSRAM; not measured yet: compare an upload OTA and
+`/control` ×10 against a unit still on 5760, with `netlog` and the TCP card — and httpd has one worker, so `/hw.json` and the
+  app's `/status` polls queue behind a slow page and time out (5 s) — the snapshot never shows the stall
+  itself. Next: look at it from the PC side (packet capture) or give `/hw.json` its own path.
+
+### 🟡 Upload OTA stalling at 94–96 % (2026-10-18/20, cause not found)
+
+Seen twice on one unit (`0bdbe6f`, RAM fix already in): progress stopped at 94–96 %, curl got no
+answer for 300 s, the unit kept answering `/status`, did not reboot and ended with `ota_running` false on
+the old firmware — the TCP flow trickled, nothing crashed. Two things made it worse and are fixed
+(2026-10-20): one 30 s `httpd_req_recv` timeout aborted the whole upload (now up to
+`OTA_RECV_TIMEOUTS` = 3, as in ESP-IDF's own example), and `ota_svc_upload_write()` published an
+`EVT_OTA_PROGRESS` per 4 KB (~380 per image, each waking every subscriber; now on percent change).
+**Next time it stalls, read `/hw.json` right away**: `netlog` has `ota` / `ota_stall` with timestamps,
+and the TCP card shows the upload connection's window, retransmits and RTO.
+
+### 🔴 Unresolved (original notes): `/control` throughput collapses after 1–2 loads
 
 Investigated 2026-09-11, **not fixed, cause not identified**. Reproducible and
 characterised, but diagnosis stalled for lack of device-side visibility.
@@ -1423,10 +1716,53 @@ the hostname. It appears in the web UI `<h1>`, the browser tab title, and the `_
 TXT records (`id`, `name`, `ver`) so a LAN scan can identify units without opening each one.
 The OLED settings menu has a read-only `tes-<id>` row for cross-referencing.
 
-**WiFi modes** — AP when *either* condition holds, STA otherwise:
-- No SSID in NVS → AP mode, SSID `TES-Charger-<id>` (open), IP `192.168.4.1`
-- `sta_enabled == false` (NVS `sta_en`) → AP mode **with SSID/password kept intact**
-- Otherwise → STA mode, auto-reconnect, mDNS `tes-<id>.local` after got-IP
+**WiFi modes** (rewritten 2026-10-17):
+- No network saved → hotspot `TES-Charger-<id>` (**open**), IP `192.168.4.1` — first setup, as before
+- `sta_enabled == false` (NVS `sta_en`) → the same open hotspot, saved networks kept intact
+- Otherwise → STA. It **scans and joins the strongest of up to 5 saved networks**; if none is
+  reachable 30 s after boot (60 s after losing one) it **also opens the hotspot, WPA2** with a per-unit
+  password, and keeps scanning in the background (every 10 s before the hotspot, 60 s after)
+
+Why: a unit set up at home and taken elsewhere used to retry the home network forever and never open
+the hotspot, so no phone could reach it — and the switch that forces the hotspot is on the web page it
+could not reach. Taking it out is the case to design for: add the local WiFi once through the hotspot
+and next time it joins by itself, so pushes and MQTT work while the owner is away (a phone hotspot does
+not: the phone leaves with the owner).
+
+| Piece | Where |
+|---|---|
+| Saved networks | `wifi_list.c` (pure): `wifi_list_t` = 5 × {ssid, pass}, newest first, NVS blob `wifi_nets` (485 B). The first entry is also written to the old `wifi_ssid`/`wifi_pass` keys (and `charger_config_t.wifi_ssid`), so a downgrade still connects; units without the blob migrate those keys on boot |
+| When to scan / open the hotspot | `wifi_plan.c` (pure, host-tested): delays above; with the station up, the hotspot closes after 30 s with no client on it (never kicks a phone off); `hold` = ESP-NOW PSU and a session running → no scanning at all, because a scan hops channels and the PSU link faults after 2 s |
+| ESP-IDF glue | `network_svc.c` "WiFi：記住的網路、自動熱點": `network_svc_wifi_tick()` from `task_network` every 100 ms. Scans are async; `SCAN_DONE` only sets a flag (the event task has 2.3 KB of stack) and the tick reads the results, picks the strongest saved SSID not yet failed this round, connects with the scanned channel. A failed network is skipped until the next round; connect attempts time out after 20 s. `s_scan_lock` makes the background scan and `GET /wifi/scan` take turns |
+| Hotspot | not opened while a scan or a connect attempt is running (2026-10-20): opening it switches the mode and pins the radio to the current channel, which broke that attempt and cost another round; channel = the current one (no hop for an ESP-NOW PSU); its security is chosen when it starts and **not changed while it runs**, so a phone that just added a network over the open setup hotspot is not dropped |
+| Password | NVS `ap_pass`, 10 characters generated **once**, on the first boot without the key (it survives reboots and OTA; only a full NVS erase makes a new one), from an alphabet without 0/o/1/l/i; the user can set their own in the web UI / app (修改熱點密碼) — a running hotspot keeps the old one until it next opens; OLED menu row `AP pass` / 熱點密碼 under WiFi Info; `GET /config` `ap_pass` (anyone on the LAN can already control the unit); `POST /config` `ap_pass` changes it (8–63 visible ASCII) |
+
+`POST /config`: `{"wifi_add":{"ssid","pass"}}` (pass omitted = keep a saved one's password / open for a
+new one), `{"wifi_remove":"ssid"}` (removing the connected one disconnects). Both apply live — no reboot.
+The old `wifi_ssid` + `wifi_pass` fields still work and mean "add this one"; an empty `wifi_ssid` is
+ignored. A WiFi error comes back as `{"ok":false,"error":...}` (other fields in the request are saved).
+SSIDs and passwords are UTF-8 and limited in **bytes**, as WiFi itself is: SSID ≤ 32 (about 10 Chinese
+characters), password 8–63; the web UI and app count bytes too. Old routers that broadcast a Chinese
+SSID in Big5/GBK will not match a name typed in UTF-8 — pick it from the scan list instead. SSIDs are
+chosen by anyone nearby, so the scan list renders them as text, never through `innerHTML` (it did
+until 2026-10-17).
+`GET /config` has `wifi_nets` (SSIDs only, never passwords), `wifi_max`, `ap_pass`; `/status` has
+`sta_ssid`, `ap_on`, `ap_clients`. `GET /wifi/scan` answers 409 while `hold`.
+
+**Event log without USB (2026-10-20):** `/hw.json` `netlog` is the last 48 WiFi / ESP-NOW events,
+oldest first, `[t_ms, name, a, b]` (`drivers/netlog.h`): `wifi_try` (channel, attempt), `wifi_up`
+(channel), `wifi_down` (reason, 1 = a connect attempt failed), `wifi_timeout`, `scan` / `scan_done`
+(count), `ap_on` (channel, secure) / `ap_off`, `radio_busy` (1/0), `psu_up`, `psu_down` (1 timeout /
+2 no MAC ACK, fail streak), `sess_ready` (handshake count), `chn` (channel told to the node, on change), and for `POST /ota/upload`: `ota` every 10 % (percent, KB),
+`ota_stall` when one receive waited over 2 s (ms, KB), `ota_end` (0 ok / 1 gave up / 2 write failed, KB).
+Added because WiFi and the ESP-NOW link affect each other and `/status` only keeps the last reason code —
+the order of events is what tells them apart. Read it right after a drop.
+
+**Not tested on hardware yet:** joining the strongest of two saved networks; wrong password on one →
+the next one; hotspot appears 30 s after boot away from home and the phone reaches 192.168.4.1 with
+the OLED password; hotspot closes 30 s after the phone leaves once home WiFi is back; an ESP-NOW PSU
+keeps its link through all of it (and no scan while charging); Android reaching 192.168.4.1 on a WiFi
+without internet.
 
 `sta_enabled` **defaults to true** and must stay that way: units upgrading by OTA have no
 such NVS key, and defaulting to false would drop every deployed device into AP mode after
@@ -1450,6 +1786,15 @@ it feel broken:
 | `cfg.open_fn = http_sock_open` → `TCP_NODELAY` | `start_http_server()` | httpd sends headers and body as separate `send()`s; Nagle holds the second small segment until the first is ACKed, and lwIP only flushes it on the slow timer (~1.4 s). Sub-MSS responses were the slow ones — `/status` at 1528 B was immune, which made "big fast, small slow" look impossible. |
 | `chunk_out_t` 1 KB buffering | `/trace`, `/tracelog` | One `httpd_resp_sendstr_chunk()` per record = one TCP segment per record. Hundreds of records = hundreds of round trips, all while holding httpd's **single** worker thread, which queues `/status` behind them. |
 
+**Dead connections (fixed 2026-10-14).** httpd has 7 sockets (`max_open_sockets`) and no idle
+timeout. A phone that leaves home switches from WiFi to mobile data without closing its keep-alive
+connections, so each one held a slot forever; once all 7 were taken, every new connection was
+accepted and closed at once (`curl: Empty reply from server`) — web UI and app dead, MQTT fine, only
+a reboot helped. Seen on a unit at home that morning. Two fixes: `cfg.lru_purge_enable = true`
+(a full server closes the least recently used socket instead of refusing the new one) and TCP
+keepalive in `http_sock_open()` (idle 30 s, 3 probes 10 s apart). This is a different problem from
+the `/control` throughput collapse below, where `/status` still answered.
+
 HTML is served `Cache-Control: no-cache` (`UI_CACHE_CONTROL`). It was `max-age=86400`,
 which left users on a stale UI for a day after each OTA with no way to notice. The page is
 tens of KB over LAN; re-fetching costs far less than showing an outdated interface. This
@@ -1459,6 +1804,29 @@ HTTP cache.
 **REST API (port 80, CORS `*` on reads).** Every `POST` below requires the
 `X-TES-Request` header — see **Security** above. Reads need nothing.
 
+
+### Web UI language — `web/i18n.js` (2026-10-17)
+
+The pages are still written in Chinese; `i18n.js` holds a Chinese → English dictionary and, in
+English mode, translates text nodes, `placeholder`/`title`/`aria-label`, `document.title` and
+`alert`/`confirm` text — including everything rendered later, through a `MutationObserver`.
+Lookup order: whole fragment → `{}` patterns (numbers and other variable parts) → known phrases
+replaced inside longer composed strings → leftover full-width punctuation made half-width. A
+string with no entry just stays Chinese in English mode; nothing breaks. **When adding Chinese UI
+text, add its English to `EN`.** Language: `localStorage.tes_lang`, else the browser language;
+the 中/EN button sits in each page's `#lang-sw`/`.lang-sw` slot (fixed top-right if a page has
+none) and reloads the page (translation is one-way). Dates use `I18N.locale`.
+
+Loaded by `/control`, `/`, `/hw`, and by `docs/monitor.html` (the Pages workflow copies
+`i18n.js` next to it). ~52 KB; served with `Cache-Control: no-cache` + ETag of the firmware
+image hash, so after the first load it costs a 304 until the next OTA.
+
+Gotcha fixed while writing it: never re-set an attribute or text node to the same value inside
+the observer — that fires the observer again and hangs the page.
+
+To find what is still untranslated: open the page in English (`localStorage.tes_lang='en'`) and
+walk `document.body` text nodes for CJK characters; the device name and the 中文 label are the
+only expected hits.
 
 ### Settings UI convention (v3.5.x) — don't undo this by accident
 
@@ -1595,23 +1963,25 @@ shows 離線 without affecting the others.
 | GET | `/` | Device list page (mDNS discovery) |
 | GET | `/control` | Embedded control web UI |
 | GET | `/devices` | JSON list of TES controllers found on the LAN |
-| GET | `/status` | JSON snapshot: state, voltage, current, soc, target_soc, stop_mode, stop_voltage, timer, fault, fault_source, stop_reason, wifi, ip, ntp_synced, local_time, power_w, energy_wh, device_id, device_name, display_name, hostname, ap_ssid, firmware_version, hw_rev, hw_known, hw_id_level, hw_id_v |
+| GET | `/status` | JSON snapshot: state, voltage, current, soc, target_soc, stop_mode, stop_voltage, timer, fault, fault_source, stop_reason, wifi, ip, ntp_synced, local_time, power_w, energy_wh, ah, device_id, device_name, display_name, hostname, ap_ssid, firmware_version, hw_rev, hw_known, hw_id_level, hw_id_v |
 | GET | `/config` | JSON config: all `charger_config_t` fields |
-| POST | `/config` | Partial update (any subset); WiFi changes require reboot |
+| POST | `/config` | Partial update (any subset); `wifi_add` / `wifi_remove` / `ap_pass` apply live, `sta_enabled` needs a reboot (see WiFi modes). Also `psu_eff` (50–100) and `kwh_price` (0–20) for the monthly chart, stored by `log_svc`, and the OLED settings `oled_lang` / `oled_anim` / `ss_min` / `ss_style` |
 | POST | `/start` | Sends `EVT_BUTTON_START` to `g_btn_event_queue` |
 | POST | `/stop` | Sends `EVT_BUTTON_STOP` to `g_btn_event_queue` |
 | POST | `/ota` | Pull firmware from URL (default: GitHub Releases latest) |
 | POST | `/ota/upload` | Upload binary (`application/octet-stream`); progress via `/status` |
-| GET | `/history` | Last 20 charge sessions (newest-first), incl. `session_id`, `fault_source`, `fault_ctx_a` |
+| GET | `/history` | Last 20 charge sessions (newest-first), incl. `start_epoch`, `session_id`, `fault_source`, `fault_ctx_a`, `ah` (absent on records from before 2026-10-22) |
+| GET | `/energy` | Monthly energy `{"months":[{"ym","wh","est_wh","sessions","est_sessions","ah","ah_sessions"}],"undated","psu_eff","kwh_price"}`, oldest first, ≤ 36 months |
 | GET | `/trace` | Charge-curve samples for a session + session list (chunked) |
 | GET | `/tracelog` | Timestamped value-change log for a session (chunked) |
+| GET | `/i18n.js` | Chinese → English dictionary + language switch for the web pages (ETag = firmware hash, 304 until an OTA) |
 | GET | `/manifest.json` | PWA manifest |
 | GET | `/sw.js` | Service Worker |
 | GET | `/icon.svg` | App icon |
-| GET | `/wifi/scan` | Scan nearby APs (max 20: ssid, rssi, secured) |
+| GET | `/wifi/scan` | Scan nearby APs (max 20: ssid, rssi, secured); 409 while charging with an ESP-NOW PSU |
 | POST | `/notify/test` | Send a test notification to `notify_url` and every registered phone |
-| GET | `/push` | Registered phones: `{"max":4,"phones":[{"slot","name","added","tail"}]}` — never the full token |
-| POST | `/push` | Mobile app: `{"op":"add","token","name"}` / `{"op":"remove","token"}` / `{"op":"remove_slot","slot"}` → `{"ok":true,"count":n}`; 409 when 4 phones are already registered |
+| GET | `/push` | Registered phones: `{"max":4,"phones":[{"slot","name","added","tail","lang"}]}` — never the full token |
+| POST | `/push` | Mobile app: `{"op":"add","token","name","lang"}` (`lang` `zh`/`en`, optional) / `{"op":"remove","token"}` / `{"op":"remove_slot","slot"}` → `{"ok":true,"count":n}`; 409 when 4 phones are already registered |
 | POST | `/reboot` | Restart after 500 ms. **409** while charging (PARAM_EXCHANGE … ENDING) — `restart_svc`, same reason as the OTA check; an unreadable state counts as busy. The web UI button confirms first, then waits for the unit to come back and reloads |
 | POST | `/psu/pair` | Start ESP-NOW pairing (requires psu_transport=1, charger idle); progress and code in `/status` → `psu_pair` |
 | POST | `/psu/pair/confirm` | `{"accept":true}` = codes match, `false` = cancel (same as START / STOP on the unit) |
@@ -1623,7 +1993,7 @@ shows 離線 without affecting the others.
 **CMake notes for embedded web UI:**
 - HTML embedded via `EMBED_TXTFILES "web/index.html"`; symbol `_binary_index_html_start` / `_binary_index_html_end`
 - mDNS: managed component `espressif/mdns` in `idf_component.yml`; CMakeLists REQUIRES entry `espressif__mdns` (double underscore)
-- `max_uri_handlers = 32`; currently 28 handlers registered
+- `max_uri_handlers = 32`; currently 30 handlers registered
 - `web/devices.html` is a second `EMBED_TXTFILES` entry → `_binary_devices_html_start/_end`
 - `sw.js` cache bumped to `tes-v3`; app shell is now `/` **and** `/control`
 - `drivers` component REQUIRES `esp_wifi` (for ESP-NOW in `psu_driver.c`)
@@ -1636,7 +2006,91 @@ shows 離線 without affecting the others.
 
 **Release:** `git tag v3.x.x && git push origin v3.x.x` → GitHub Actions builds with ESP-IDF v5.5.5（與開發機同版，見 Build 一節）, creates Release with `tes_charger.bin` (OTA) and `tes_charger_flash.bin` (initial flash), deploys GitHub Pages. `docs/manifest.json` uses relative path `./tes_charger_flash.bin`; Pages source must be **GitHub Actions**.
 
-**OTA:**
+**OTA — one behaviour whatever started it (2026-10-27, the user's rule: "所有操作都要有一致性").**
+`ota_svc` runs both paths — online (`POST /ota`, a short-lived 16 KB `ota` task running `esp_https_ota`) and
+upload (`POST /ota/upload`, in the httpd worker) — through the same state: `ota_state` idle / running /
+rebooting / error and `ota_source` online / upload in `/status`, next to the old `ota_running` /
+`ota_progress` / `ota_error`.
+- **OLED** (`render_ota()` in `display_svc`, above the menu, pairing and bench test): `線上更新韌體` / `上傳韌體`
+  title, progress bar and %, `請勿斷電`; `完成，重新啟動中`; a failure stays 15 s with the reason and
+  `原本的韌體照常運作`. Before this the OLED showed nothing for either path.
+- **Web and app** show the same three texts for any source, so another phone or tab watching sees what the
+  one that started it sees; on `rebooting` they wait for the unit to come back (up to 90 s) and show the new
+  version. The web upload uses XHR for upload progress — while it uploads, httpd's single worker is busy and
+  `/status` polls stall, so the uploading page shows its own progress and the OLED shows the device's.
+- **Same checks on both paths:** charging → refused; already updating → refused; the image's `esp_app_desc_t`
+  project name must be this firmware's (a LianMing `.bin` is refused at the first 4 KB, not after the whole
+  upload; the chip type is checked by `esp_ota_write` / `esp_https_ota`). Versions are not compared — a
+  downgrade or a re-flash of the same version is legitimate.
+- **Upload: validated before answering.** It used to answer `{"ok":true}` and then validate, so a bad image
+  looked like a success to the uploader. Now `ota_svc_upload_end()` validates and sets the boot partition,
+  the handler answers (or returns the reason as text), then `ota_svc_reboot()` restarts after 1.5 s (so the
+  OLED and pollers see `rebooting`). An interrupted upload is now `error` ("upload interrupted: …"), not idle.
+- **No charging may start during an update** (`task_tes_sm` drops `start_requested` and auto-start while
+  `ota_svc_busy()`; `POST /start` answers 409 `firmware update in progress`): the reboot at the end would cut
+  a session that had just begun.
+- Progress events only on percent change on both paths (the online path published one per chunk).
+- `task_ota` is gone: it only subscribed to the event bus and waited — 16 KB of stack and an event-bus slot
+  for nothing.
+- Not done: app rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` needs a new bootloader, which OTA cannot
+  deliver — see Deployment constraints).
+
+**Planned: switching the power node per session (2026-10-27, not implemented).** Only when the TES has its
+**own 12 V supply** (a setting; default = runs from the PSU, never switches it). Then: PSU off while idle; at
+START set V = battery voltage and a low I, switch it on, wait for the voltage (timeout → fault), then close
+the relay — the sequence public DC fast chargers use; at the end open the relay, then off. Power limits from
+`CAP` / `PWR` as now. Protocol draft in PSU-Link's README; the node keeps a dead-man (link quiet right after
+`OUT,0` → back on, mode cleared), so a wrong setting costs a reboot, not a dead TES.
+
+**Planned: updating the power node and UART sensor nodes from the TES (2026-10-27, not implemented).**
+The TES fetches a node's release image and sends it over PSU-Link (ESP-NOW or UART; protocol draft in
+PSU-Link's README). Same rules as its own OTA: refused while charging, no charging may start during it,
+OLED / web / app show one shared progress and result. **Never send OFF to a LianMing for its update** — the
+TES may be running from it; the node keeps its output on and adopts it again after its reboot. A UART
+sensor node keeps a resident bootloader, so a failed transfer is retried, never bricks it.
+Added 2026-10-28 (the user):
+- **Manual upload for every node update**: the user uploads a node image to the TES (web and app, like
+  `POST /ota/upload`, CSRF header required) and the TES relays it to the node. Fetching a published release
+  is optional on top; a node whose images are not published is updated only by upload. Before relaying, the
+  TES checks the image header (node type, hardware-revision range, version, size, SHA-256) against the
+  connected node and refuses a mismatch — the same way its own upload already refuses a LianMing `.bin`.
+- **Show what is connected**: from `CAP` plus the new `INF` (PSU-Link README) — node type, link (UART /
+  ESP-NOW), hardware revision, firmware version string, bootloader version, unique id. A node without `INF`
+  shows "version unknown". Shown on the web (`/hw`, a "connected devices" block with the update button), in the
+  app (same, per the web/app parity rule) and as one OLED settings row (e.g. `PSU: LianMing v1.4.0`).
+  `/hw.json` already carries `fw` from `CAP`; nothing displays it yet.
+- **Phase 1 done (2026-10-28, not tested on hardware): identity and display.** `psu_driver` stores `INF`
+  (`psu_status_t.info_known / hw_rev / fw_str / boot_str / uid`, cleared on link loss); `/status` has a `nodes`
+  array (`kind`, `link`, `type`, `fw_code`, `info_known`, and `hw` / `fw` / `boot` when known — an array so a
+  current-sensor node can join it); `/hw.json` `psu` adds `proto`, `info_known`, `hw`, `fw_str`, `boot`, `uid`;
+  the web card, the `/hw` card and the OLED category below exist (read-only). LianMing sends `INF` since its
+  0aea095.
+- **Phase 2 done (2026-10-28, not tested on hardware): the update relay.** `POST /node/upload` (CSRF) →
+  `ota_svc_node_begin/write/end`: refused while charging or updating, or when the node does not declare
+  `PSU_CAP_FW_UPDATE`; the file goes to **PSRAM** (≤ 2 MB); `node_end` reads the ESP-IDF app descriptor (refuses a
+  non-ESP image and the TES's own firmware), takes `project_name` + version, computes the SHA-256 and hands it to
+  `psu_driver_fw_start()`. `psu_driver` runs PSU-Link's `psu_fw_tx` in `psu_driver_poll()` (sends, resends, `FWA`),
+  failing on link loss. A `node_fw` task follows the progress, frees the buffer, then waits up to 30 s for the node
+  to reconnect with the new version in `INF` → `/status` `ota_node` `{result: ok|unconfirmed, ver}` for 60 s.
+  Shares the OTA state as `OTA_SRC_NODE` (`ota_source: "node"`), so `ota_svc_busy()` blocks charging and the OLED
+  update screen shows 更新電源韌體. `/status` `nodes[].updatable`. Web: upload box and relay progress in the
+  connected-devices card (the firmware card only locks its buttons); app: the same on the system page. The upload
+  loop is shared with `/ota/upload` (`recv_upload`). `PSU_LINK_MAX_LINE` is 224 since this (was 96): check the
+  `hal_poll` stack headroom on hardware. **First hardware test: no vehicle, TES on its own supply.**
+- **Where it goes (decided 2026-10-28, the user):**
+  - **Web main page: a new "🔌 周邊裝置" card right below "🔄 韌體更新".** One row per node — kind and link
+    (e.g. 電源 LianMing, ESP-NOW), hardware revision, firmware version, link state — each with "線上更新" (only
+    when the node's images are published) and "上傳 .bin". One update at a time, so it can share the progress
+    bar with the TES's own; the card title marks "有新版". No node: "沒有連線的周邊裝置".
+  - **`/hw` page:** the "PSU 連線" card becomes "周邊裝置連線" and carries the debugging details — unique id,
+    bootloader version, protocol version, caps bits, RSSI / UART error counts.
+  - **App:** the same block on the system page (where firmware update is) and the details on the hw page.
+  - **OLED: a seventh top-level category "周邊裝置 ›"** (Settings Menu table above). One row per node
+    (`電源 LianMing v1.4.0`); selecting one opens its detail page (hardware, firmware, link, id). The PSU link
+    row moves here from 裝置資訊, which keeps only the TES's own facts. **Read-only — no update from the OLED**
+    (it needs a file and a confirmation; the TES's own update is not on the OLED either). During a node update
+    the existing update screen shows the node's name (e.g. 更新電源韌體). No node: one row "沒有連線".
+
 - First flash: GitHub Pages tool at `https://a950523a.github.io/TES-Taiwan-Electric-Scooter-Charging-Controller/`
 - Web UI pull: "更新至最新韌體" → `POST /ota`
 - Manual upload: `POST /ota/upload` — **needs the CSRF header** (see Security below):
@@ -1644,6 +2098,26 @@ shows 離線 without affecting the others.
   curl -H "X-TES-Request: 1" --data-binary @tes_charger.bin http://tes-charger.local/ota/upload
   ```
   Without the header the device answers `403 missing X-TES-Request header`.
+- **Back to the previous version (2026-10-28, not tested on hardware).** Both OTA slots keep an image, so the
+  other slot holds the previous version. Two parts:
+  - **Automatic** (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`): a newly flashed image boots `PENDING_VERIFY`;
+    `ota_svc_boot_check()` (end of `app_main`) marks it valid after **30 s** without a reset. A reset before
+    that (crash, watchdog, boot loop) makes the bootloader go back to the previous image. A restart the user
+    asks for (`restart_svc_request`), and starting an OTA, mark it valid first. **OTA never updates the
+    bootloader**: boards in the field keep the old one and get no automatic rollback until they are flashed over
+    USB (web flash tool or factory tool, both write the bootloader). Anti-rollback (eFuse) stays off.
+  - **Manual**: `/status` `prev_firmware` = the version in the other slot (absent when there is none, it is not
+    ours, or the automatic rollback threw it away); `POST /ota/rollback` (CSRF) switches to it and restarts in
+    1.5 s. Refused (409 + reason) while charging or updating, and **when the board is V1.3 or later
+    (`adc_driver_board()->level != 0`) and the previous version is older than `OTA_ROLLBACK_MIN_V13` (v3.6.0)** —
+    those do not read the board ID and would show 77 % of the real voltage (see Release order). After switching,
+    `mark_boot_entry_valid()` writes the new otadata entry as VALID: otherwise an older image without this code
+    would never confirm itself and bounce back on its second restart (with the new bootloader). Web: "↩ 回到上一版"
+    in the firmware card; app: the same on the system page. Not on the OLED. Going back to a version older than a
+    data-format change (e.g. Ah in the charge history, 2026-10-22) loses that data on the next charge — the
+    confirmation says so.
+  - A node update (planned, phase 2) stages its image in **PSRAM**, not in the idle OTA slot, so it never
+    overwrites the previous version.
 
 ---
 
@@ -1673,6 +2147,7 @@ firmware/
 |   |   +-- log_svc.c/.h        charge session history (v3.1.0)
 |   |   +-- mqtt_svc.c/.h       MQTT remote monitoring (v3.2.0)
 |   |   +-- scheduler_svc.c/.h  scheduled charging (v3.4.0)
+|   |   +-- ota_svc.c/.h        OTA, online and upload, one shared state (2026-10-27)
 |   |   +-- idf_component.yml   declares espressif/mdns managed component
 +-- main/
     +-- globals.h               IPC objects (queues, snapshot mutex, atomic, volatile ADC, menu flag)
@@ -1682,7 +2157,6 @@ firmware/
     +-- task_hal_poll.c         button debounce + interleaved ADC + PSU poll + menu routing
     +-- task_display.c          50ms: drain g_display_btn_queue + display_svc_tick
     +-- task_network.c          100ms WiFi status poller
-    +-- task_ota.c              event_bus subscriber
     +-- task_monitor.c          10s heap report
     +-- idf_component.yml       also declares espressif/mdns
 docs/

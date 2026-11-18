@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "psu_link/psu_link.h"
+#include "psu_link/psu_fw.h"
 
 // 電源節點連線（UART 或 ESP-NOW）。線上格式由 PSU-Link 子模組（psu_link/psu_link.h）定義：
 //   節點 → 控制板   $CAP / $ST / $ACK
@@ -26,6 +27,14 @@ typedef struct {
     uint16_t i_max_ca;    // 0.01 A，0 = 節點沒說
     uint16_t fw_ver;
 
+    // ── 節點身分 INF（2026-10-28；節點在 CAP 後面送，舊節點不送 → info_known 一直是 false；斷線時清除）
+    bool     info_known;
+    uint16_t hw_rev;                          // 硬體版本，各節點類型自己編號
+    char     fw_str[PSU_VER_STR_MAX + 1];     // 完整韌體版本
+    char     boot_str[PSU_BOOT_STR_MAX + 1];  // 開機程式版本；空 = 沒有獨立開機程式
+    uint8_t  uid_len;
+    uint8_t  uid[PSU_UID_MAX];                // MAC 或晶片 ID
+
     // ── 最新一筆 ST ──────────────────────────────────────────────────────────
     uint8_t  mode;        // psu_mode_t
     uint8_t  flags;       // PSU_ST_*
@@ -46,6 +55,15 @@ typedef struct {
     bool     link_auth;       // 已跟配對的節點完成握手，訊框驗證中
     bool     needs_repair;    // 有舊版配對（只有 MAC、沒有金鑰）—— 必須重新配對
     uint32_t auth_rejects;    // 被擋下的訊框：驗證碼不符、重送、沒帶驗證碼的偽造
+
+    // ── AC 輸入與可用功率（PWR，2026-10-17；斷線時清除）─────────────────────
+    // 節點自己算出「現在能給多少 DC 功率」（模組在這個 AC 電壓下的額定、插座或 AC 樁的電流上限）。
+    // task_tes_sm 用它收最大電流：I ≤ pmax_w / 最大電壓
+    bool     pwr_known;
+    uint16_t ac_vac_dv;       // 0.1 V，0 = 節點還沒讀到
+    uint16_t pmax_w;          // 0 = 不知道 → 不限（照舊）
+    uint16_t ac_ilim_da;      // AC 端電流上限，0.1 A，0 = 不限／不知道
+    uint8_t  ac_src;          // psu_ac_src_t：插座設定、AC 樁 pilot…
 } psu_status_t;
 
 // 配對進度，給 OLED 與網頁顯示（值見 psu_link/psu_pair.h）
@@ -74,6 +92,21 @@ void         psu_driver_poll        (void);   // 非阻塞，由 task_hal_poll �
 void         psu_driver_set_voltage (float v);
 void         psu_driver_set_current (float a);
 psu_status_t psu_driver_get_status  (void);
+
+// 電源節點現在能給的電流上限（0.1 A），0 = 節點沒給任何上限資訊（照舊用最大電流設定）。
+//   min(節點的額定電流（CAP imax）, 可用功率（PWR pmax）÷ 電壓)
+// 電壓用節點量到的輸出電壓：車子電壓低就能多給電流。還沒在輸出（ST 的電壓無效）時用
+// fallback_v_01v（task_tes_sm 給最大電壓 = 送給車子的 VLIM2），偏保守
+uint16_t     psu_driver_current_cap_01a(const psu_status_t *s, uint16_t fallback_v_01v);
+
+// 電源節點的額定電流（CAP imax，0.1 A）；沒連上、還沒收到 CAP、或節點沒說回傳 0。
+// 「最大電流」設定（OLED、網頁、App、POST /config）最多只能調到這裡（2026-10-17）
+uint16_t     psu_driver_rated_current_01a(void);
+
+// WiFi 正在掃描或連線、頻道還沒定下來（network_svc 每 100 ms 告訴我們，2026-10-18）。這段時間不做
+// ESP-NOW 握手：掃描會路過每個頻道，節點可能在路過的頻道上握手成功，然後我們就移到路由器的頻道去了。
+// 定下來後才握手，握手一完成就送 $CHN
+void         psu_driver_set_radio_busy(bool busy);
 
 // 節點是否接受電壓／電流設定。還不知道節點能力（尚未收到 CAP）時回傳 true，
 // 讓 SET 照送 —— 不支援的節點會回 ACK UNSUPPORTED，不會有副作用。
@@ -105,3 +138,17 @@ psu_pair_info_t psu_driver_pair_info(void);
 
 // ESP-NOW 專用：是否已有已配對的 peer（transport=UART 時永遠回傳 false）
 bool psu_driver_has_peer(void);
+
+// ── 轉傳節點韌體更新（PSU-Link psu_fw，2026-10-28）──────────────────────────────
+// img 由呼叫端配置（PSRAM），整個傳輸期間都要有效；結束（psu_driver_fw_get 不再 running）才能釋放。
+// 送出、重送、收 FWA 都在 psu_driver_poll() 裡（task_hal_poll），這裡只是排進去。連線斷了就失敗
+esp_err_t psu_driver_fw_start(const uint8_t *img, uint32_t size, const uint8_t sha256[32],
+                              const char *name, const char *ver);
+void      psu_driver_fw_cancel(void);
+typedef struct {
+    psu_fw_tx_state_t state;
+    uint8_t           result;    // psu_fw_result_t（FAILED 的原因；DONE 時 NOT_BEGUN = 成功但沒收到確認）
+    int               pct;
+    bool              pending;   // 已排入、還沒開始
+} psu_fw_progress_t;
+psu_fw_progress_t psu_driver_fw_get(void);

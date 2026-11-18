@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TES Charger</title>
+<script src="/i18n.js"></script>
 <link rel="manifest" href="/manifest.json">
 <meta name="theme-color" content="#4a9eff">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -136,6 +137,12 @@ section-title{font-weight:bold;font-size:.95em;color:#aaa;display:block;margin-b
 .b-scan{flex:none;padding:9px 12px;background:#2a2a2a;color:#aaa;border:1px solid #3a3a3a;border-radius:6px;cursor:pointer;font-size:.85em;white-space:nowrap;font-weight:bold;transition:opacity .15s}
 .b-scan:active{opacity:.65}
 .b-scan:disabled{opacity:.4;cursor:default}
+.wn-list{margin-bottom:6px}
+.wn-row{display:flex;align-items:center;gap:8px;padding:7px 8px;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;margin-bottom:4px;font-size:.85em}
+.wn-row .wn-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wn-row .wn-on{color:#4d4;font-size:.85em}
+.wn-row button{background:none;border:none;color:#f66;cursor:pointer;font-size:.9em;padding:2px 4px}
+.wn-ap{font-size:.75em;color:#888;margin:8px 0 4px;padding:6px 8px;background:#161616;border-radius:4px;line-height:1.6}
 .scan-list{background:#222;border:1px solid #3a3a3a;border-radius:6px;margin-top:4px;max-height:200px;overflow-y:auto;display:none}
 .scan-item{padding:9px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #2a2a2a;font-size:.9em}
 .scan-item:last-child{border-bottom:none}
@@ -147,6 +154,10 @@ section-title{font-weight:bold;font-size:.95em;color:#aaa;display:block;margin-b
 .hist-table th{color:#555;font-weight:normal;text-align:left;padding:4px 6px;border-bottom:1px solid #2a2a2a}
 .hist-table td{padding:5px 6px;border-bottom:1px solid #1e1e1e;vertical-align:middle}
 .hist-table tr:last-child td{border-bottom:none}
+.en-head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:4px 0 2px;font-size:.82em;color:#999}
+.en-head b{color:#ddd;font-size:1.15em}
+.en-note{color:#555;font-size:.7em;line-height:1.5;margin:2px 0 8px}
+.en-chart svg{display:block;width:100%;height:auto}
 .hist-reason-0{color:#4d4}.hist-reason-1{color:#aaa}.hist-reason-2{color:#f55}.hist-reason-3{color:#f80}.hist-reason-4{color:#db4}.hist-reason-5{color:#77f}
 /* ── 每則充電紀錄底下的曲線 + 詳細 Log ── */
 .hist-table tr.hrow{cursor:pointer}
@@ -185,11 +196,12 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 <body>
 
 <h1><a href="/?list" style="text-decoration:none;color:#666;font-size:.8em;margin-right:2px" title="裝置列表">‹</a>
-⚡ <span id="devname">TES Charger</span> <span class="ts" id="ts">--:--:--</span></h1>
+⚡ <span id="devname">TES Charger</span> <span style="display:flex;gap:8px;align-items:center"><span class="ts" id="ts">--:--:--</span><span id="lang-sw"></span></span></h1>
 
 <!-- 狀態卡 -->
 <div class="card">
   <div class="badge s-idle" id="badge">STANDBY</div>
+  <div id="volt-over" style="display:none;color:#f96;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
   <div class="row">
     <span class="lbl">輸出電壓</span>
     <span class="val big" id="v">-- V</span>
@@ -248,6 +260,10 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
     <span class="lbl">PSU 電源</span>
     <span id="psu-status"><span class="dot" style="background:#555"></span>讀取中</span>
   </div>
+  <div class="row" id="psu-pwr-row" style="display:none">
+    <span class="lbl">AC 輸入／可用功率</span>
+    <span id="psu-pwr" style="text-align:right"></span>
+  </div>
   <button class="b-wifi-sw" onclick="openPhoneWifi()">📶 切換手機 WiFi</button>
 </div>
 
@@ -262,6 +278,10 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
     <progress class="ota-prog-bar" id="ota-pb" value="0" max="100"></progress>
   </div>
   <button class="b-ota" id="ota-btn" onclick="startOta()">⬆ 更新至最新韌體</button>
+  <div id="rb-wrap" style="display:none;margin-top:8px">
+    <div id="rb-msg"></div>
+    <button class="b-ota" id="rb-btn" onclick="rollbackFw()" style="background:#333">↩ 回到上一版（<span id="rb-ver"></span>）</button>
+  </div>
   <div style="margin-top:12px;border-top:1px solid #333;padding-top:10px">
     <label class="lbl2">手動上傳韌體 (.bin)</label>
     <input type="file" id="ota-file" accept=".bin" style="color:#ccc;font-size:.85em;width:100%;padding:4px 0;box-sizing:border-box">
@@ -274,6 +294,24 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   <div class="ver" id="fw-ver"></div>
   <div class="ver" style="margin-top:2px"><a href="/hw" style="color:#6a8">🔧 硬體狀態（腳位、ADC、PSU、CAN、系統）→</a></div>
   <div class="ver" style="margin-top:2px">作者：Chris Huang　授權：CC BY-NC-SA 4.0</div>
+</div>
+
+<!-- 周邊裝置（2026-10-28）：/status 的 nodes。之後的節點更新（上傳 .bin 由控制器轉傳）也放這裡 -->
+<div class="card">
+  <section-title>🔌 周邊裝置</section-title>
+  <div id="nodes-box" style="font-size:.9em;line-height:1.7;color:#ccc">沒有連線的周邊裝置</div>
+  <!-- 上傳節點的 .bin，控制器收下後轉傳（2026-10-28）。放在 nodes-box 外面：那塊每秒重畫，選好的檔案會不見 -->
+  <div id="node-up" style="display:none;margin-top:10px;border-top:1px solid #333;padding-top:10px">
+    <label class="lbl2">上傳電源節點韌體 (.bin)，由控制器轉傳</label>
+    <input type="file" id="node-file" accept=".bin" style="color:#ccc;font-size:.85em;width:100%;padding:4px 0;box-sizing:border-box">
+    <button class="b-ota" id="node-up-btn" onclick="uploadNode()" style="margin-top:6px">📤&nbsp;上傳並更新電源節點</button>
+    <div class="ota-prog-wrap" id="node-pw">
+      <div class="prog-label"><span id="node-step">進度</span><span id="node-pct">0%</span></div>
+      <progress class="ota-prog-bar" id="node-pb" value="0" max="100"></progress>
+    </div>
+    <div id="node-msg"></div>
+  </div>
+  <div id="node-old" style="display:none;margin-top:8px;font-size:.85em;color:#999">這個節點的韌體還不能從控制器更新：先用 USB 更新一次，之後就能從這裡更新</div>
 </div>
 
 <!-- 設定 -->
@@ -294,6 +332,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   <input type="number" id="cv" step="0.1" min="40" max="120">
   <label class="lbl2">最大電流 (A)</label>
   <input type="number" id="ca" step="0.1" min="1" max="100" oninput="checkAutoStart()">
+  <div id="ca-hint" style="display:none;font-size:.75em;color:#888;margin-top:4px;line-height:1.5"></div>
   <label class="lbl2">充電停止條件</label>
   <div class="chk-row" id="stop-mode-row" style="gap:16px;flex-wrap:wrap">
     <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
@@ -308,6 +347,10 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       <input type="radio" name="stop_mode" id="sm2" value="2" onchange="updateStopModeUI()" style="accent-color:#48f">
       <span>依時間停止</span>
     </label>
+    <label id="sm3-lbl" style="display:none;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="stop_mode" id="sm3" value="3" onchange="updateStopModeUI()" style="accent-color:#48f">
+      <span>依充入電量停止</span>
+    </label>
   </div>
   <div id="soc-row">
     <label class="lbl2">目標 SOC (%)</label>
@@ -321,6 +364,19 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
     <label class="lbl2">充電時長上限（分鐘，10–600）</label>
     <input type="number" id="ctm" step="1" min="1" max="600">
   </div>
+  <div id="energy-row" style="display:none">
+    <label class="lbl2">充入電量目標（kWh，0.1–20）</label>
+    <input type="number" id="cse" step="0.1" min="0.1" max="20">
+    <div id="cse-est" style="display:none;color:#c90;font-size:.75em;margin-top:4px;line-height:1.5">
+      目前沒有接可程式電源，充入電量是用「最大電流」設定值估算的。電池快滿時 BMS 會降電流、估算值偏高，可能比目標<b>提早停止</b>（不會多充）。
+    </div>
+  </div>
+  <div id="cost-rows" style="display:none">
+    <label class="lbl2">月充電量換算：電源效率（%，50–100）</label>
+    <input type="number" id="ceff" step="1" min="50" max="100">
+    <label class="lbl2">每度電價（元，0 = 不換算電費）</label>
+    <input type="number" id="cprice" step="0.01" min="0" max="20">
+  </div>
   <div class="chk-row" style="margin-top:12px">
     <input type="checkbox" id="csta" onchange="updateStaUI()">
     <span>連線至 WiFi 路由器</span>
@@ -329,16 +385,28 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
     ⚠️ 目前設定為<b>不連線至路由器</b>。下次重新開機後將固定開啟熱點
     <b id="sta-ap-name">TES-Charger-xxxxxx</b>，這個網址會失效 —— 需要把手機 WiFi
     改連上述熱點，再開啟 <span style="color:#6a8">192.168.4.1</span> 才回得來。<br>
-    目前的連線不受影響。SSID 與密碼已保留，開關打開即可連回。
+    目前的連線不受影響。記住的 WiFi 都會保留，開關打開即可連回。
   </div>
-  <label class="lbl2">WiFi SSID</label>
+  <label class="lbl2">記住的 WiFi（最多 5 組，會連訊號最強的那組）</label>
+  <div id="wn-list" class="wn-list"></div>
   <div class="wifi-row">
-    <input type="text" id="ci" autocomplete="off" placeholder="路由器名稱">
+    <input type="text" id="wn-ssid" autocomplete="off" placeholder="WiFi 名稱">
     <button class="b-scan" id="scan-btn" onclick="scanWifi()">🔍 掃描</button>
   </div>
   <div class="scan-list" id="scan-list"></div>
-  <label class="lbl2">WiFi 密碼（留空保持不變）</label>
-  <input type="password" id="cp" placeholder="••••••••">
+  <input type="password" id="wn-pass" placeholder="WiFi 密碼（開放網路留空）" style="margin-top:6px">
+  <button class="b-scan" id="wn-add" onclick="addWifi()" style="width:100%;margin-top:6px">＋ 加入這組 WiFi</button>
+  <div id="wn-msg" style="font-size:.78em;margin-top:6px;line-height:1.5"></div>
+  <div class="wn-ap">
+    連不上記住的 WiFi 時（開機 30 秒、斷線 60 秒後）會自動開熱點
+    <b id="wn-ap-ssid">TES-Charger-xxxxxx</b>，密碼 <b id="wn-ap-pass" style="font-family:monospace">--</b>
+    （OLED 設定選單的「熱點密碼」也看得到）。手機連上後開 <span style="color:#6a8">192.168.4.1</span>。
+    出門充電時先把當地的 WiFi 加進來，之後去那裡就會自動連上，推播與遠端監控照常。
+    <div class="wifi-row" style="margin-top:8px">
+      <input type="text" id="wn-ap-new" autocomplete="off" placeholder="新的熱點密碼（8–63 字）">
+      <button class="b-scan" onclick="setApPass()">修改熱點密碼</button>
+    </div>
+  </div>
   <div class="chk-row">
     <input type="checkbox" id="cb">
     <span>LuxBeacon SOC 燈號</span>
@@ -443,6 +511,78 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
     <div style="font-size:.75em;color:#888;margin-top:6px;line-height:1.6">啟用後 VP 繼電器常通，偵測到 CP 插入或車端 CAN 許可時自動開始充電。<br>一般故障 10 秒後自動復歸；按下緊急停止鈕後仍需手動 Reset Fault；充電完成後須斷槍再重插才能再次觸發。</div>
   </div>
   <div id="msg"></div>
+</div>
+
+<!-- 螢幕（OLED）：語言、充電動畫、螢幕保護（2026-10-17）。舊韌體沒有這幾個欄位 → 整張卡不顯示 -->
+<div class="card" id="oled-card" style="display:none">
+  <section-title>🖥 螢幕（OLED）</section-title>
+  <label class="lbl2">顯示語言</label>
+  <div class="chk-row" id="oled-lang-row" style="gap:16px;flex-wrap:wrap">
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="olang" id="olang-0" value="0" style="accent-color:#48f">
+      <span>中文</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="olang" id="olang-1" value="1" style="accent-color:#48f">
+      <span>English</span>
+    </label>
+  </div>
+  <label class="lbl2">充電中動畫</label>
+  <div class="chk-row" id="oled-anim-row" style="gap:16px;flex-wrap:wrap">
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="oanim" id="oanim-0" value="0" style="accent-color:#48f">
+      <span>電池＋箭頭</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="oanim" id="oanim-1" value="1" style="accent-color:#48f">
+      <span>只要電池</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="oanim" id="oanim-2" value="2" style="accent-color:#48f">
+      <span>只要箭頭</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="oanim" id="oanim-3" value="3" style="accent-color:#48f">
+      <span>關閉</span>
+    </label>
+  </div>
+  <label class="lbl2">螢幕保護（待機多久沒人碰）</label>
+  <div class="chk-row" id="oled-ss-row" style="gap:16px;flex-wrap:wrap">
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="oss" id="oss-5" value="5" style="accent-color:#48f">
+      <span>5 分鐘</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="oss" id="oss-15" value="15" style="accent-color:#48f">
+      <span>15 分鐘</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="oss" id="oss-30" value="30" style="accent-color:#48f">
+      <span>30 分鐘</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="oss" id="oss-0" value="0" style="accent-color:#48f">
+      <span>關閉</span>
+    </label>
+  </div>
+  <div id="oled-style-wrap">
+    <label class="lbl2">螢幕保護樣式</label>
+    <div class="chk-row" id="oled-style-row" style="gap:16px;flex-wrap:wrap">
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="ostyle" id="ostyle-0" value="0" style="accent-color:#48f">
+      <span>游泳的烏龜</span>
+    </label>
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+      <input type="radio" name="ostyle" id="ostyle-1" value="1" style="accent-color:#48f">
+      <span>全黑</span>
+    </label>
+    </div>
+  </div>
+  <div style="color:#666;font-size:.75em;margin-top:8px;line-height:1.6">
+    待機時畫面每分鐘會偏移 1 像素防烙印（一律開著）。螢幕保護會顯示狀態、時間、電源電壓，每分鐘換位置；
+    喚醒的那一下按鍵只會喚醒，不會開始或停止充電。故障一發生會立刻蓋過動畫與螢幕保護。
+    改完按下方的「儲存」。
+  </div>
 </div>
 
 <!-- 儲存入口只有這一個。設定區塊很長，固定在底部才不用為了存檔捲到最下面；
@@ -551,10 +691,11 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 <!-- 充電紀錄 -->
 <div class="card">
   <section-title>📋 充電紀錄 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span> <button class="b-refresh" onclick="loadHistory()">↻ 重新整理</button></section-title>
+  <div id="energy-box" style="display:none"></div>
   <div id="hist-body">
     <table class="hist-table">
-      <thead><tr><th></th><th>充電時間</th><th>電量 (Wh)</th><th>SOC</th><th>停止原因</th></tr></thead>
-      <tbody id="hist-rows"><tr><td colspan="5" style="color:#444;text-align:center;padding:12px">讀取中…</td></tr></tbody>
+      <thead><tr><th></th><th>日期</th><th>充電時間</th><th>充入</th><th>SOC</th><th>停止原因</th></tr></thead>
+      <tbody id="hist-rows"><tr><td colspan="6" style="color:#444;text-align:center;padding:12px">讀取中…</td></tr></tbody>
     </table>
   </div>
   <div style="color:#3d3d3d;font-size:.7em;margin-top:7px">有 ▸ 的列可以展開，看該次的充電曲線與詳細 Log</div>
@@ -634,13 +775,23 @@ function bitNames(v,names){
 }
 function hex2(v){return '0x'+(v|0).toString(16).padStart(2,'0').toUpperCase();}
 const FAULTS={
- 1:{title:'車輛沒有回應',
-    why:(a,b)=>`等了 ${a} 秒仍未收到車輛的充電許可（CAN 0x500 bit0）。`
-               +`最後收到的車端狀態是 0x${b.toString(16).padStart(2,'0').toUpperCase()}。`,
-    act:'確認充電槍已插到底、CAN 線（H/L）沒有鬆脫或接反，並確認車輛已進入充電模式。'},
- 2:{title:'電壓上限設得太低',
-    why:(a,b)=>`車輛要求 <b>${V(a)} V</b>，但這台控制器的最大電壓設定只有 <b>${V(b)} V</b>。`,
-    act:(a)=>`到下方「設定」把<b>最大電壓</b>調到 <b>${V(a)} V</b> 以上再重試。`},
+ // 同一個代碼兩種情況（2026-11-09）：ctx_b 的 0x100 = 充電中 CAN 中斷（規範 12.5，此時 ctx_a 是當時的狀態 1–3）；
+ // 否則是握手時等不到許可（ctx_a 是等了幾秒，至少 15）。紀錄只存 ctx_a，所以標題用 a<=3 判斷
+ 1:{title:(a,b)=>((b&0x100)||(a>0&&a<=3))?'車輛 CAN 中斷':'車輛沒有回應',
+    why:(a,b)=>(b&0x100)
+      ?`${['','握手','預充','充電'][a]||'充電'}過程中超過 1 秒收不到車輛的 CAN 訊息（規範 12.5），已停止輸出。`
+       +`斷線前最後的車端狀態是 0x${(b&0xFF).toString(16).padStart(2,'0').toUpperCase()}。`
+      :`等了 ${a} 秒仍未收到車輛的充電許可（CAN 0x500 bit0）。`
+       +`最後收到的車端狀態是 0x${b.toString(16).padStart(2,'0').toUpperCase()}。`,
+    act:(a,b)=>(b&0x100)
+      ?'檢查充電槍是否鬆脫、CAN 線（H/L）接觸是否良好。拔掉重插後再開始充電。'
+      :'確認充電槍已插到底、CAN 線（H/L）沒有鬆脫或接反，並確認車輛已進入充電模式。'},
+ 2:{title:'電源電壓不夠高',
+    why:(a,b)=>`車輛要求 <b>${V(a)} V</b>，但這台控制器能提供的只有 <b>${V(b)} V</b>（最大電壓設定，或自動偵測到的電源電壓）。`,
+    // 不叫使用者調高最大電壓：那個值會送給車輛當過電壓判定門檻（VLIM2），
+    // 調得比電源實際輸出高等於放寬車輛的保護。電壓不夠就是電源不夠
+    act:(a)=>`請換用輸出電壓 <b>${V(a)} V</b> 以上的電源。最大電壓要照電源實際能輸出的電壓設定，`
+            +`不要為了讓車開始充電而調高——它是車輛判斷過電壓的門檻。`},
  3:{title:'預充電階段逾時',
     why:(a,b)=>`等了 20 秒，CP 訊號與車端許可沒有同時就緒。`
                +`當下 CP = ${V(a)} V，車端狀態 0x${b.toString(16).padStart(2,'0').toUpperCase()}。`,
@@ -673,8 +824,28 @@ const FAULTS={
  9:{title:'車輛要求緊急停止', info:true,
     why:()=>'車輛送出了 0x5F0 緊急停止訊框。'
             +'注意：eMoving iE125 在每次<b>正常充電結束後</b>都會送這個訊框，多半不是故障。',
-    act:'若充電已完成則無須處理，5 秒後會自動復歸。若是充電中途出現，請查看車輛儀表板。'}
+    act:'若充電已完成則無須處理，5 秒後會自動復歸。若是充電中途出現，請查看車輛儀表板。'},
+ 10:{title:'電流過大',
+    why:(a,b)=>`電流量測到 <b>${V(a)} A</b>，超過最大電流設定 1.5 A 以上、持續 1 秒，已停止輸出（車輛當時要求 ${V(b)} A）。`,
+    act:'旋鈕電源的電流開得太大：把電源的電流旋鈕調低到最大電流以下（接電流量測節點時最多 15 A），再重新開始充電。'}
 };
+
+// 周邊裝置卡片：一個節點一塊。舊韌體沒有 nodes 欄位 → 照舊顯示「沒有連線」
+function renderNodes(list){
+  const el=document.getElementById('nodes-box');
+  if(!el)return;
+  if(!list||!list.length){el.textContent='沒有連線的周邊裝置';return;}
+  const kind={psu:'電源節點'},type={1:'可控整流模組',2:'量測模組'};
+  const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  el.innerHTML=list.map(n=>{
+    const ver=n.info_known
+      ?`硬體 ${esc(n.hw)}　韌體 ${esc(n.fw||'—')}`+(n.boot?`　開機程式 ${esc(n.boot)}`:'')
+      :'版本未知（節點韌體太舊，不會回報版本）';
+    return `<div style="padding:4px 0"><b>${kind[n.kind]||esc(n.kind)}</b>`
+      +`<span style="color:#888">　${type[n.type]||''}　${n.link==='espnow'?'ESP-NOW':'UART'}</span>`
+      +`<br><span style="color:#aaa">${ver}</span></div>`;
+  }).join('');
+}
 
 function renderFault(d){
   const fr=document.getElementById('fr');
@@ -743,7 +914,17 @@ async function poll(){
     document.getElementById('a').textContent=d.current.toFixed(1)+' A';
     const est=d.psu_connected?'':'<span style="color:#555;font-size:.75em"> (預估)</span>';
     document.getElementById('pw').innerHTML=(d.power_w||0).toFixed(1)+' W'+est;
-    document.getElementById('ewh').innerHTML=(d.energy_wh||0).toFixed(2)+' Wh'+est;
+    const eLbl=document.getElementById('ewh').previousElementSibling;
+    if(eLbl)eLbl.textContent=sm===3?'已充入 / 目標':'累積電量';
+    // 充入 Ah（2026-10-22）：kWh 下面一行灰色小字，不另開一列；舊韌體沒有 ah 就不顯示
+    const ahLine=(typeof d.ah==='number'&&d.ah>0)?'<br><span style="color:#777;font-size:.75em">'+fmtAh(d.ah)+'</span>':'';
+    if(sm===3){
+      // 電量模式：已充入 / 目標（kWh），跟 OLED 一樣
+      document.getElementById('ewh').innerHTML=((d.energy_wh||0)/1000).toFixed(2)+' / '+(+d.stop_energy||0).toFixed(1)+' kWh'+est+ahLine;
+    }else{
+      document.getElementById('ewh').innerHTML=(d.energy_wh||0).toFixed(2)+' Wh'+est+ahLine;
+    }
+    document.getElementById('cse-est').style.display=d.psu_connected?'none':'block';
     // SOC 顯示：SOC 模式顯示「現在/目標」，Volt/Timer 模式純參考
     if(sm===0){
       document.getElementById('soc-txt').textContent=d.soc+' / '+d.target_soc+'%';
@@ -775,11 +956,21 @@ async function poll(){
     // 現在只要有 fault_source 或 fault 旗標就顯示。
     renderFault(d);
 
+    // Auto Volt 讀到電源開得比這塊板的上限高
+    const vo=document.getElementById('volt-over');
+    if(d.psu_over_volt>0){
+      vo.textContent=`⚠ 電源電壓 ${d.psu_over_volt.toFixed(1)} V，超過這塊板的上限 ${(d.voltage_limit||110).toFixed(0)} V。`
+        +'這塊板量不準更高的電壓，最大電壓只會用到上限——請把電源調低到上限以下。';
+      vo.style.display='block';
+    }else vo.style.display='none';
+
     const dot=d.wifi_connected?'#4d4':'#f55';
-    const txt=d.wifi_connected?'已連線':'未連線';
+    // 熱點可能同時開著（連不上 WiFi 時自動開的）
+    const txt=(d.wifi_connected?'已連線':'未連線')+(d.ap_on?' · 熱點開著':'');
     document.getElementById('ws').innerHTML=`<span class="dot" style="background:${dot}"></span>${txt}`;
     document.getElementById('ip').textContent=d.ip||'--';
-    document.getElementById('ts').textContent=new Date().toLocaleTimeString();
+    if(d.sta_ssid!==undefined&&d.sta_ssid!==STA_SSID){STA_SSID=d.sta_ssid;renderWifiNets();}
+    document.getElementById('ts').textContent=new Date().toLocaleTimeString(window.I18N?I18N.locale:undefined);
     // 同網段多台時，標題與分頁名稱要能直接分辨是哪一台
     if(d.display_name&&d.display_name!==lastDevName){
       lastDevName=d.display_name;
@@ -813,6 +1004,18 @@ async function poll(){
       }
       psEl.innerHTML=`<span class="dot" style="background:${pdot}"></span>${ptxt}`;
     }
+    // 電源節點回報的 AC 輸入與可用功率：電流會被收到「功率 ÷ 最大電壓」
+    const pwrRow=document.getElementById('psu-pwr-row');
+    if(d.psu_pmax_w!==undefined){
+      pwrRow.style.display='';
+      const src=d.psu_ac_src===2?'AC 樁 {} A':d.psu_ac_limit_a>0?'插座 {} A':'插座不限';
+      let t=(d.psu_ac_v>0?d.psu_ac_v.toFixed(0)+' V':'-- V')+' · ';
+      t+=d.psu_pmax_w>0?(d.psu_pmax_w/1000).toFixed(2)+' kW（'+src.replace('{}',d.psu_ac_limit_a)+'）':'AC 還沒讀到，不限';
+      if(d.psu_power_limited)
+        t+='\n電流上限 '+d.psu_power_current.toFixed(1)+' A（比最大電流設定小）';
+      const el=document.getElementById('psu-pwr');
+      el.style.whiteSpace='pre-line';el.textContent=t;
+    }else pwrRow.style.display='none';
 
     // NTP 狀態
     const ntpEl=document.getElementById('ntp-status');
@@ -826,6 +1029,16 @@ async function poll(){
       }
     }
 
+    // 周邊裝置
+    renderNodes(d.nodes);
+    renderNodeUpdate(d);
+
+    // 回到上一版：另一個分區裡還有上一版才顯示（2026-10-28）
+    {
+      const w=document.getElementById('rb-wrap');
+      if(w){w.style.display=d.prev_firmware?'':'none';if(d.prev_firmware)document.getElementById('rb-ver').textContent=d.prev_firmware;}
+    }
+
     // 韌體版本
     if(d.firmware_version)
       document.getElementById('fw-ver').textContent='目前版本：'+d.firmware_version
@@ -834,22 +1047,35 @@ async function poll(){
           :d.hw_rev+(d.hw_id_mismatch
             ?'（依出廠紀錄；AIN3 硬體 ID 讀到 '+d.hw_id_v+' V，與出廠紀錄不符，請檢查 R36／R37）':'')));
 
-    // OTA 狀態
+    // OTA 狀態：線上更新、網頁上傳、App 上傳都是同一份（/status 的 ota_state／ota_source，2026-10-27），
+    // OLED 顯示的也是它。舊韌體沒有 ota_state：照舊看 ota_running
     const btn=document.getElementById('ota-btn');
     const upBtn=document.getElementById('ota-up-btn');
     const pw=document.getElementById('ota-pw');
     const om=document.getElementById('ota-msg');
-    if(d.ota_running){
+    const startBtn=document.querySelector('.b-start');
+    const otaBusy=d.ota_state==='running'||d.ota_state==='rebooting'||(!d.ota_state&&d.ota_running);
+    if(startBtn)startBtn.disabled=otaBusy;
+    if(d.ota_source==='node'){
+      // 轉傳給節點：進度與結果顯示在「周邊裝置」卡片（renderNodeUpdate），這裡只把按鈕鎖住
+      pw.style.display='none';
+      om.className='';om.textContent=otaBusy?'電源節點更新中，完成前不能更新控制器':'';
+      btn.disabled=otaBusy;upBtn.disabled=otaBusy;
+    } else if(d.ota_state==='rebooting'){
+      otaShowRebooting();
+    } else if(otaBusy){
       pw.style.display='block';
       document.getElementById('ota-pb').value=d.ota_progress;
       document.getElementById('ota-pct').textContent=d.ota_progress+'%';
       om.className='';
-      om.textContent='更新中，請勿斷電…';
+      om.textContent=OTA_SRC_TEXT[d.ota_source]||'更新中，請勿斷電…';
       btn.disabled=true;upBtn.disabled=true;
+    } else if(otaUploading){
+      // 這個頁面自己在上傳：進度由上傳本身顯示（上傳期間控制器忙著收檔，/status 不一定讀得到）
     } else if(d.ota_error){
       pw.style.display='none';
       om.className='err';
-      om.textContent='✗ '+d.ota_error;
+      om.textContent='✗ 更新失敗：'+d.ota_error+'（原本的韌體照常運作）';
       btn.disabled=false;upBtn.disabled=false;
     } else {
       if(document.getElementById('ota-pb').value==100){
@@ -1013,22 +1239,56 @@ function updateAutoVoltUI(){
 function updateStopModeUI(){
   const volt=document.getElementById('sm1').checked;
   const timer=document.getElementById('sm2').checked;
-  document.getElementById('soc-row').style.display=(!volt&&!timer)?'block':'none';
+  const energy=document.getElementById('sm3').checked;
+  document.getElementById('soc-row').style.display=(!volt&&!timer&&!energy)?'block':'none';
   document.getElementById('stop-volt-row').style.display=volt?'block':'none';
   document.getElementById('timer-row').style.display=timer?'block':'none';
+  document.getElementById('energy-row').style.display=energy?'block':'none';
 }
 
 async function loadCfg(){
   try{
     const d=await(await fetch('/config')).json();
     document.getElementById('cav').checked=d.auto_voltage;
+    // 最大電壓、停止電壓的上限依板子（舊板 110 V、V1.3 120 V）；舊韌體沒有這欄就照舊 120
+    const vlim=d.voltage_limit||120;
+    document.getElementById('cv').max=vlim;
+    document.getElementById('csv').max=vlim;
     document.getElementById('cv').value=d.max_voltage;
+    // 最大電流的上限：電源回報的額定電流（LianMing 66 A），沒有就 100
+    const ilim=d.current_limit||100;
+    document.getElementById('ca').max=ilim;
+    const cah=document.getElementById('ca-hint');
+    cah.textContent=ilim<100?'電源最多 '+ilim+' A。插座功率不夠時，充電中會依實際電壓自動再降（見狀態卡的「可用功率」）':'';
+    cah.style.display=ilim<100?'':'none';
     document.getElementById('ca').value=d.max_current;
     document.getElementById('cs').value=d.target_soc;
+    // 螢幕（OLED）設定：舊韌體沒有就整張卡藏起來
+    HAS_OLED=(d.oled_lang!==undefined);
+    document.getElementById('oled-card').style.display=HAS_OLED?'':'none';
+    if(HAS_OLED){
+      setRadio('olang',d.oled_lang);setRadio('oanim',d.oled_anim);
+      setRadio('oss',d.ss_min);setRadio('ostyle',d.ss_style);updateOledUI();
+    }
+    // 舊韌體沒有電量停止條件：選項藏起來，collectCfg 也不送 stop_energy
+    HAS_ENERGY=(d.stop_energy!==undefined);
+    document.getElementById('sm3-lbl').style.display=HAS_ENERGY?'flex':'none';
+    if(HAS_ENERGY)document.getElementById('cse').value=(+d.stop_energy).toFixed(1);
     document.getElementById('sm'+(d.stop_mode||0)).checked=true;
     document.getElementById('csv').value=(d.stop_voltage||100).toFixed(1);
     document.getElementById('ctm').value=d.charge_timer_min||120;
-    document.getElementById('ci').value=d.wifi_ssid;
+    // 舊韌體沒有電費換算：整組藏起來，collectCfg 也不會送
+    HAS_COST=(d.psu_eff!==undefined);
+    document.getElementById('cost-rows').style.display=HAS_COST?'':'none';
+    if(HAS_COST){
+      document.getElementById('ceff').value=d.psu_eff;
+      document.getElementById('cprice').value=d.kwh_price||0;
+    }
+    WIFI_NETS=d.wifi_nets||(d.wifi_ssid?[d.wifi_ssid]:[]);
+    WIFI_MAX=d.wifi_max||5;
+    document.getElementById('wn-ap-ssid').textContent=d.ap_ssid||('TES-Charger-'+(d.device_id||'xxxxxx'));
+    document.getElementById('wn-ap-pass').textContent=d.ap_pass||'--';
+    renderWifiNets();
     // 舊韌體的 /config 沒有這個欄位，undefined 要當成「開啟」，否則畫面會謊報成關閉
     document.getElementById('csta').checked=(d.sta_enabled!==false);
     document.getElementById('sta-ap-name').textContent='TES-Charger-'+(d.device_id||'xxxxxx');
@@ -1166,6 +1426,8 @@ function onCfgEdit(e){
 }
 document.getElementById('cfg-card').addEventListener('input',onCfgEdit);
 document.getElementById('cfg-card').addEventListener('change',onCfgEdit);
+// 螢幕（OLED）卡片也走同一條浮動儲存列
+document.getElementById('oled-card').addEventListener('change',e=>{updateOledUI();onCfgEdit(e);});
 
 // ntfy 頻道重新產生會改動 notify_url，但不經過任何 input 事件
 const _genNtfyTopic=genNtfyTopic;
@@ -1189,7 +1451,7 @@ function updateStaUI(){
   // 已經在 AP 模式（192.168.4.1）操作的人關掉它不會有任何影響。
   const onAp=location.hostname==='192.168.4.1';
   document.getElementById('sta-off-warn').style.display=(!on&&!onAp)?'block':'none';
-  ['ci','cp','scan-btn'].forEach(id=>{
+  ['wn-ssid','wn-pass','scan-btn','wn-add'].forEach(id=>{
     const el=document.getElementById(id);
     if(el){el.disabled=!on;el.style.opacity=on?'':'0.45';}
   });
@@ -1199,35 +1461,46 @@ function updateStaUI(){
 // CFG_BASE 是裝置上目前的值（每次載入／儲存成功後更新）。畫面上的值與它比對，
 // 差異就是「未儲存的變更」—— 既用來顯示浮動列，也用來決定 POST 只送哪幾個欄位。
 let CFG_BASE=null;
+let HAS_COST=false;
+let HAS_ENERGY=false;
+let HAS_OLED=false;
 
 // key → 要標記的元素 id。單一欄位就是它自己，選項群組標在外框上。
 const CFG_ANCHOR={
   device_name:'cdn', auto_voltage:'cav', max_voltage:'cv', max_current:'ca',
-  target_soc:'cs', stop_voltage:'csv', charge_timer_min:'ctm', wifi_ssid:'ci',
+  target_soc:'cs', stop_voltage:'csv', charge_timer_min:'ctm',
   sta_enabled:'csta', beacon:'cb',
   stop_mode:'stop-mode-row', notify_url:'notify-mode-row',
   mqtt_broker_url:'mqtt-url', mqtt_topic_prefix:'mqtt-topic',
   mqtt_cmd_enabled:'mqtt-cmd',
   sched_enabled:'sched-en', sched_start_min:'sched-start',
   sched_stop_en:'sched-stop-en', sched_stop_min:'sched-stop',
-  auto_start:'auto-start-en', psu_transport:'psu-transport-row'
+  auto_start:'auto-start-en', psu_transport:'psu-transport-row',
+  psu_eff:'ceff', kwh_price:'cprice', stop_energy:'cse',
+  oled_lang:'oled-lang-row', oled_anim:'oled-anim-row', ss_min:'oled-ss-row', ss_style:'oled-style-row'
 };
 
 // 空欄位的 parseFloat 會是 NaN，而 NaN !== NaN 會讓該欄永遠顯示為「已變更」
 function num(v,dflt){const n=parseFloat(v);return isFinite(n)?n:dflt;}
+// 手打超過這塊板上限的電壓：直接用上限（韌體也會夾，這裡先夾，畫面才不會顯示一個存不進去的值）
+function capV(v,id){const m=parseFloat(document.getElementById(id).max);return v!==null&&isFinite(m)&&v>m?m:v;}
+
+// 一組 radio 目前選的值（數字）；都沒選就用預設
+function radioVal(name,dflt){const r=document.querySelector(`input[name="${name}"]:checked`);return r?+r.value:dflt;}
+function setRadio(name,v){const r=document.getElementById(name+'-'+v);if(r)r.checked=true;}
+function updateOledUI(){document.getElementById('oled-style-wrap').style.display=radioVal('oss',5)?'':'none';}
 
 function collectCfg(){
-  const stopMode=document.getElementById('sm2').checked?2:document.getElementById('sm1').checked?1:0;
+  const stopMode=document.getElementById('sm3').checked?3:document.getElementById('sm2').checked?2:document.getElementById('sm1').checked?1:0;
   return {
     device_name:document.getElementById('cdn').value.trim(),
     auto_voltage:document.getElementById('cav').checked,
-    max_voltage:num(document.getElementById('cv').value,null),
+    max_voltage:capV(num(document.getElementById('cv').value,null),'cv'),
     max_current:num(document.getElementById('ca').value,null),
     target_soc:num(document.getElementById('cs').value,null),
     stop_mode:stopMode,
-    stop_voltage:num(document.getElementById('csv').value,null),
+    stop_voltage:capV(num(document.getElementById('csv').value,null),'csv'),
     charge_timer_min:num(document.getElementById('ctm').value,120),
-    wifi_ssid:document.getElementById('ci').value,
     sta_enabled:document.getElementById('csta').checked,
     beacon:document.getElementById('cb').checked,
     notify_url:getNotifyUrl(),
@@ -1239,7 +1512,16 @@ function collectCfg(){
     sched_stop_en:document.getElementById('sched-stop-en').checked,
     sched_stop_min:timeToMin(document.getElementById('sched-stop').value),
     auto_start:document.getElementById('auto-start-en').checked,
-    psu_transport:document.getElementById('pt1').checked?1:0
+    psu_transport:document.getElementById('pt1').checked?1:0,
+    ...(HAS_ENERGY?{stop_energy:num(document.getElementById('cse').value,null)}:{}),
+    ...(HAS_OLED?{
+      oled_lang:radioVal('olang',0), oled_anim:radioVal('oanim',0),
+      ss_min:radioVal('oss',5), ss_style:radioVal('ostyle',0)
+    }:{}),
+    ...(HAS_COST?{
+      psu_eff:num(document.getElementById('ceff').value,null),
+      kwh_price:num(document.getElementById('cprice').value,null)
+    }:{})
   };
 }
 
@@ -1278,9 +1560,7 @@ function refreshCfgBar(){
   if(cfgBarLock)return;
   document.getElementById('cfg-txt').innerHTML='<b id="cfg-n">0</b> 項設定未儲存';
   const keys=cfgChangedKeys();
-  // 密碼欄有輸入也算一項變更，但它不在 CFG_BASE 裡（裝置不會回傳密碼）
-  const pw=document.getElementById('cp').value?1:0;
-  const n=keys.length+pw;
+  const n=keys.length;
 
   document.querySelectorAll('.cfg-chg,.cfg-chg-grp')
           .forEach(e=>e.classList.remove('cfg-chg','cfg-chg-grp'));
@@ -1288,7 +1568,6 @@ function refreshCfgBar(){
     const el=document.getElementById(CFG_ANCHOR[k]);
     if(el)el.classList.add(el.tagName==='INPUT'?'cfg-chg':'cfg-chg-grp');
   });
-  if(pw)document.getElementById('cp').classList.add('cfg-chg');
 
   document.getElementById('cfg-n').textContent=n;
   document.getElementById('cfg-bar').classList.toggle('on',n>0);
@@ -1296,7 +1575,6 @@ function refreshCfgBar(){
 }
 
 async function revertCfg(){
-  document.getElementById('cp').value='';
   await loadCfg();               // 直接向裝置重讀，不猜測
   document.getElementById('msg').textContent='';
 }
@@ -1304,19 +1582,15 @@ async function revertCfg(){
 async function save(){
   const now=collectCfg();
   const keys=cfgChangedKeys();
-  const p=document.getElementById('cp').value;
   const m=document.getElementById('msg');
 
-  if(!keys.length&&!p)return;   // 浮動列只在有變更時出現，正常情況走不到這裡
+  if(!keys.length)return;   // 浮動列只在有變更時出現，正常情況走不到這裡
 
   // /config 接受部分更新，所以只送真的改過的欄位。整包送出會連 wifi_ssid
   // 一起重寫，讓「只調個電流」也走進 WiFi 變更的判斷，並無謂地磨損 NVS。
   const b={};
   keys.forEach(k=>{ if(now[k]!==null) b[k]=now[k]; });
-  if(p)b.wifi_pass=p;
 
-  // 只有這次真的改了 SSID 或輸入了密碼，才需要提示重新連線
-  const ssid=('wifi_ssid' in b)?b.wifi_ssid:'';
   const psuChanged=('psu_transport' in b);
   const staChanged=('sta_enabled' in b);
 
@@ -1338,21 +1612,15 @@ async function save(){
     // 儲存成功：畫面上的值成為新的基準，浮動列與標記一併清掉
     CFG_BASE=now;
     s_psu_transport_loaded=now.psu_transport;
-    document.getElementById('cp').value='';
+    if('psu_eff' in b||'kwh_price' in b)loadEnergy();   // 月圖表的換算跟著更新
 
     // 需要使用者接手處理的情況，訊息要留著、而且要讓人看得到 ——
     // 這幾種都會斷線或需要重啟，看不到說明就等於失聯。
-    if(ssid&&p){
-      m.className='ok';
-      m.innerHTML='✓ 已儲存。設備將重啟連接至 <b>'+ssid+'</b>。<br>'
-        +'請將手機 WiFi 切換至相同網路，再開啟 <a href="http://tes-charger.local" style="color:#4a9eff">tes-charger.local</a>';
-      cfgBarSay('✓ 已儲存 — 見下方重新連線說明',true);
-      m.scrollIntoView({block:'center'});
-    }else if(staChanged){
+    if(staChanged){
       const on=now.sta_enabled;
       m.className='ok';
       m.innerHTML=on
-        ? '✓ 已儲存。重啟後將連線至 <b>'+(now.wifi_ssid||'已儲存的 WiFi')+'</b>。'
+        ? '✓ 已儲存。重啟後將連線至記住的 WiFi。'
         : '✓ 已儲存。重啟後將<b>固定開啟熱點</b>，請改連 <b>'
           +document.getElementById('sta-ap-name').textContent
           +'</b>，再開啟 <span style="color:#6a8">192.168.4.1</span>。';
@@ -1376,7 +1644,38 @@ async function save(){
 }
 
 async function act(url){
-  try{await fetch(url,{method:'POST'});}catch(e){}
+  try{
+    const r=await fetch(url,{method:'POST'});
+    if(r.status===409&&url==='/start')showMsg('✗ 韌體更新中，更新完成前不能開始充電','err');
+  }catch(e){}
+}
+
+// ── 韌體更新：線上、上傳共用 ───────────────────────────────────────────────
+const OTA_SRC_TEXT={online:'線上更新中，請勿斷電…',upload:'上傳更新中，請勿斷電…'};
+let otaUploading=false, otaWaiting=false;
+
+// 寫完了、控制器在重開：等它回來再重新整理，顯示新版本（跟「重新啟動」按鈕同一套等法）
+function otaShowRebooting(){
+  if(otaWaiting)return;
+  otaWaiting=true;
+  const om=document.getElementById('ota-msg');
+  document.getElementById('ota-pw').style.display='block';
+  document.getElementById('ota-pb').value=100;
+  document.getElementById('ota-pct').textContent='100%';
+  document.getElementById('ota-btn').disabled=true;
+  document.getElementById('ota-up-btn').disabled=true;
+  om.className='ok';om.textContent='✓ 更新完成，重新啟動中…';
+  const t0=Date.now();let wentDown=false;
+  const poll=async()=>{
+    try{
+      const ac=new AbortController();setTimeout(()=>ac.abort(),2000);
+      const s=await fetch('/status',{cache:'no-store',signal:ac.signal});
+      if(s.ok&&wentDown){location.reload();return;}
+    }catch(e){wentDown=true;}
+    if(Date.now()-t0>90000){om.className='err';om.textContent='✗ 90 秒內沒有回應，請確認控制器有電、WiFi 正常後重新整理頁面';return;}
+    setTimeout(poll,2000);
+  };
+  setTimeout(poll,2000);
 }
 
 async function startOta(){
@@ -1388,13 +1687,45 @@ async function startOta(){
   om.className='';
   om.textContent='連線中…';
   try{
-    const r=await(await fetch('/ota',{method:'POST'})).json();
-    if(!r.ok){om.className='err';om.textContent='✗ 無法啟動更新';btn.disabled=false;upBtn.disabled=false;}
+    const res=await fetch('/ota',{method:'POST'});
+    if(!res.ok){
+      const why=(await res.text().catch(()=>'')).trim();
+      om.className='err';om.textContent='✗ 無法開始更新'+(why?'：'+why:'');
+      btn.disabled=false;upBtn.disabled=false;return;
+    }
+    om.textContent=OTA_SRC_TEXT.online;
   }catch(e){om.className='err';om.textContent='✗ 連線錯誤';btn.disabled=false;upBtn.disabled=false;}
 }
 
 // 重新啟動：充電流程中裝置會拒絕（409）。成功後等它斷線再回來，回來了就重新載入頁面 ——
 // Auto Volt 開著的話開機要多等幾秒量電源電壓，所以最多等 60 秒。
+async function rollbackFw(){
+  const btn=document.getElementById('rb-btn'),m=document.getElementById('rb-msg');
+  const v=document.getElementById('rb-ver').textContent;
+  if(!confirm('確定要回到上一版 '+v+' 嗎？\n控制器會重新啟動。充電中無法執行。\n\n比較舊的版本可能不認得新版加的資料（例如充電紀錄的 Ah），回去之後下一次充電會用舊格式重新記錄。'))return;
+  btn.disabled=true;m.className='';m.textContent='送出中…';
+  let r;
+  try{ r=await fetch('/ota/rollback',{method:'POST'}); }
+  catch(e){ m.className='err';m.textContent='✗ 連線錯誤';btn.disabled=false;return; }
+  if(!r.ok){
+    const j=await r.json().catch(()=>({}));
+    m.className='err';m.textContent='✗ 無法回到上一版'+(j.error?'（'+j.error+'）':'');
+    btn.disabled=false;return;
+  }
+  m.className='';m.textContent='重新啟動中，請稍候…';
+  const t0=Date.now();let wentDown=false;
+  const poll=async()=>{
+    try{
+      const ac=new AbortController();setTimeout(()=>ac.abort(),2000);
+      const s=await fetch('/status',{cache:'no-store',signal:ac.signal});
+      if(s.ok&&(wentDown||Date.now()-t0>8000)){location.reload();return;}
+    }catch(e){wentDown=true;}
+    if(Date.now()-t0>60000){m.className='err';m.textContent='✗ 60 秒內沒有回應，請確認控制器有電、WiFi 正常後重新整理頁面';btn.disabled=false;return;}
+    setTimeout(poll,2000);
+  };
+  setTimeout(poll,1500);
+}
+
 async function rebootDevice(){
   const btn=document.getElementById('reboot-btn');
   const m=document.getElementById('reboot-msg');
@@ -1423,6 +1754,67 @@ async function rebootDevice(){
   setTimeout(poll,1500);
 }
 
+// 周邊裝置卡片裡的節點更新：上傳到控制器（XHR 進度），之後控制器轉傳（/status 的 ota_*，ota_source = node）
+let nodeUploading=false;
+function renderNodeUpdate(d){
+  const up=document.getElementById('node-up'),old=document.getElementById('node-old');
+  if(!up)return;
+  const list=d.nodes||[];
+  const canUp=list.some(n=>n.updatable);
+  up.style.display=canUp?'':'none';
+  old.style.display=!canUp&&list.length?'':'none';
+  if(nodeUploading)return;                       // 上傳中：進度由 XHR 顯示
+  const pw=document.getElementById('node-pw'),m=document.getElementById('node-msg'),b=document.getElementById('node-up-btn');
+  const mine=d.ota_source==='node';
+  const busy=d.ota_state==='running'||d.ota_state==='rebooting';
+  b.disabled=busy;
+  if(mine&&d.ota_state==='running'){
+    pw.style.display='block';
+    document.getElementById('node-step').textContent='轉傳到電源節點';
+    document.getElementById('node-pb').value=d.ota_progress||0;
+    document.getElementById('node-pct').textContent=(d.ota_progress||0)+'%';
+    m.className='';m.textContent='轉傳中，不要斷電、不要拔線。電源輸出照常';
+  }else if(mine&&d.ota_error){
+    pw.style.display='none';
+    m.className='err';m.textContent='✗ 更新失敗：'+d.ota_error+'（電源節點照跑原本的韌體）';
+  }else if(d.ota_node){
+    pw.style.display='none';
+    if(d.ota_node.result==='ok'){m.className='ok';m.textContent='✓ 電源節點已更新到 '+d.ota_node.ver;}
+    else{m.className='';m.textContent='傳完了，但還沒看到節點回報新版本（'+d.ota_node.ver+'）。等它重新連上後看上面的版本';}
+  }else if(busy){
+    m.className='';m.textContent='控制器正在更新，完成後才能更新電源節點';
+  }
+}
+
+async function uploadNode(){
+  const file=document.getElementById('node-file').files[0];
+  if(!file){alert('請先選擇 .bin 檔案');return;}
+  if(!confirm('上傳 '+file.name+' 並更新電源節點？\n\n更新期間電源輸出照常、不能開始充電。第一次請不要接車，控制器也先用別的電源供電。'))return;
+  const pw=document.getElementById('node-pw'),m=document.getElementById('node-msg'),b=document.getElementById('node-up-btn');
+  b.disabled=true;pw.style.display='block';nodeUploading=true;
+  document.getElementById('node-step').textContent='上傳到控制器';
+  document.getElementById('node-pb').value=0;document.getElementById('node-pct').textContent='0%';
+  m.className='';m.textContent='上傳中…';
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/node/upload');
+  xhr.setRequestHeader('Content-Type','application/octet-stream');
+  xhr.setRequestHeader('X-TES-Request','1');
+  xhr.upload.onprogress=e=>{
+    if(!e.lengthComputable)return;
+    const p=Math.floor(e.loaded*100/e.total);
+    document.getElementById('node-pb').value=p;document.getElementById('node-pct').textContent=p+'%';
+  };
+  const failed=why=>{nodeUploading=false;b.disabled=false;pw.style.display='none';m.className='err';m.textContent='✗ 更新失敗'+(why?'：'+why:'')+'（電源節點照跑原本的韌體）';};
+  xhr.onload=()=>{
+    nodeUploading=false;
+    if(xhr.status===200){m.className='';m.textContent='控制器收下了，開始轉傳…';return;}
+    let why='';try{why=JSON.parse(xhr.responseText).error||'';}catch(e){why=(xhr.responseText||'').trim();}
+    failed(why||('HTTP '+xhr.status));
+  };
+  xhr.onerror=()=>failed('連線中斷');
+  xhr.send(file);
+}
+
 async function uploadFirmware(){
   const file=document.getElementById('ota-file').files[0];
   if(!file){alert('請先選擇 .bin 檔案');return;}
@@ -1434,24 +1826,31 @@ async function uploadFirmware(){
   pw.style.display='block';
   document.getElementById('ota-pb').value=0;
   document.getElementById('ota-pct').textContent='0%';
-  om.className='';om.textContent='上傳中，請勿斷電…';
-  try{
-    const r=await fetch('/ota/upload',{
-      method:'POST',
-      headers:{'Content-Type':'application/octet-stream'},
-      body:file
-    });
-    const d=await r.json();
-    if(d.ok){
-      om.className='ok';om.textContent='✓ 上傳完成，重新啟動中…';
-    }else{
-      om.className='err';om.textContent='✗ 上傳失敗';
-      btn.disabled=false;upBtn.disabled=false;
-    }
-  }catch(e){
-    om.className='err';om.textContent='✗ 連線錯誤';
+  om.className='';om.textContent=OTA_SRC_TEXT.upload;
+  otaUploading=true;
+  // XHR 才拿得到上傳進度；上傳期間控制器的網頁伺服器忙著收檔，/status 輪詢會卡住，進度就看這裡
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/ota/upload');
+  xhr.setRequestHeader('Content-Type','application/octet-stream');
+  xhr.setRequestHeader('X-TES-Request','1');
+  xhr.upload.onprogress=e=>{
+    if(!e.lengthComputable)return;
+    const p=Math.floor(e.loaded*100/e.total);
+    document.getElementById('ota-pb').value=p;
+    document.getElementById('ota-pct').textContent=p+'%';
+  };
+  const failed=why=>{
+    otaUploading=false;
+    om.className='err';om.textContent='✗ 更新失敗'+(why?'：'+why:'')+'（原本的韌體照常運作）';
     btn.disabled=false;upBtn.disabled=false;
-  }
+  };
+  xhr.onload=()=>{
+    otaUploading=false;
+    if(xhr.status===200)otaShowRebooting();
+    else failed((xhr.responseText||'').trim()||('HTTP '+xhr.status));
+  };
+  xhr.onerror=()=>failed('連線中斷');
+  xhr.send(file);
 }
 
 let ntfyTopic='';
@@ -1509,13 +1908,86 @@ function openPhoneWifi(){
   }
 }
 
+// ── 記住的 WiFi（2026-10-17）：加入、移除都馬上生效，不經過浮動儲存列 ──────────
+let WIFI_NETS=[], STA_SSID='', WIFI_MAX=5;
+function renderWifiNets(){
+  const box=document.getElementById('wn-list');
+  box.innerHTML='';
+  if(!WIFI_NETS.length){
+    box.innerHTML='<div class="wn-row" style="color:#666">還沒有記住的 WiFi</div>';
+    return;
+  }
+  WIFI_NETS.forEach(ssid=>{
+    const row=document.createElement('div');
+    row.className='wn-row';
+    const nm=document.createElement('span');
+    nm.className='wn-name';nm.textContent='📶 '+ssid;
+    row.appendChild(nm);
+    if(ssid===STA_SSID){const on=document.createElement('span');on.className='wn-on';on.textContent='● 連線中';row.appendChild(on);}
+    const del=document.createElement('button');
+    del.textContent='移除';del.onclick=()=>removeWifi(ssid);
+    row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+function wifiSay(t,ok){const e=document.getElementById('wn-msg');e.style.color=ok?'#6c6':'#f66';e.textContent=t;}
+async function addWifi(){
+  const ssid=document.getElementById('wn-ssid').value.trim();
+  const pass=document.getElementById('wn-pass').value;
+  if(!ssid){wifiSay('請輸入 WiFi 名稱',false);return;}
+  // WiFi 的限制是 bytes（UTF-8）：中文一個字 3 bytes，名稱最多 32 bytes ≈ 10 個中文字
+  const bytes=t=>new TextEncoder().encode(t).length;
+  if(bytes(ssid)>32){wifiSay('WiFi 名稱太長：最多 32 bytes（中文約 10 個字）',false);return;}
+  if(pass&&(bytes(pass)<8||bytes(pass)>63)){wifiSay('密碼要 8–63 個字（開放網路請留空）',false);return;}
+  const known=WIFI_NETS.includes(ssid);
+  if(!known&&WIFI_NETS.length>=WIFI_MAX){wifiSay('已經記住 5 組了，先移除一組',false);return;}
+  const w={ssid};
+  if(pass||!known)w.pass=pass;   // 已記住的留空 = 保留原本的密碼
+  try{
+    const r=await(await fetch('/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({wifi_add:w})})).json();
+    if(!r.ok){wifiSay('✗ '+(r.error||'加入失敗'),false);return;}
+    document.getElementById('wn-ssid').value='';
+    document.getElementById('wn-pass').value='';
+    wifiSay(known?'✓ 已更新「'+ssid+'」':'✓ 已加入「'+ssid+'」，不用重開機；在範圍內的話幾秒內就會去連',true);
+    await loadCfg();
+  }catch(e){wifiSay('✗ 加入失敗',false);}
+}
+async function removeWifi(ssid){
+  const cur=ssid===STA_SSID;
+  if(!confirm(cur?'目前就是連著「'+ssid+'」，移除後會馬上斷線、改找其他記住的 WiFi（都沒有就開熱點）。確定移除？'
+                :'移除「'+ssid+'」？'))return;
+  try{
+    const r=await(await fetch('/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({wifi_remove:ssid})})).json();
+    if(!r.ok){wifiSay('✗ 移除失敗',false);return;}
+    wifiSay('✓ 已移除「'+ssid+'」',true);
+    await loadCfg();
+  }catch(e){wifiSay('✗ 移除失敗',false);}
+}
+
+async function setApPass(){
+  const p=document.getElementById('wn-ap-new').value;
+  if(p.length<8||p.length>63||!/^[\x21-\x7e]+$/.test(p)){wifiSay('熱點密碼要 8–63 個英文字母、數字或符號（不能有空白）',false);return;}
+  try{
+    const r=await(await fetch('/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ap_pass:p})})).json();
+    if(!r.ok){wifiSay('✗ '+(r.error||'修改失敗'),false);return;}
+    document.getElementById('wn-ap-new').value='';
+    wifiSay('✓ 熱點密碼已改好。熱點正開著的話，下次開熱點才會用新密碼',true);
+    await loadCfg();
+  }catch(e){wifiSay('✗ 修改失敗',false);}
+}
+
 async function scanWifi(){
   const btn=document.getElementById('scan-btn');
   const list=document.getElementById('scan-list');
   btn.disabled=true;btn.textContent='掃描中…';
   list.style.display='none';list.innerHTML='';
   try{
-    const nets=await(await fetch('/wifi/scan')).json();
+    const rs=await fetch('/wifi/scan');
+    if(rs.status===409){
+      list.innerHTML='<div class="scan-item" style="color:#c90;cursor:default">充電中（PSU 走 ESP-NOW）不能掃描，充完再掃</div>';
+      list.style.display='block';btn.disabled=false;btn.textContent='🔍 掃描';return;
+    }
+    const nets=await rs.json();
     if(!nets.length){
       list.innerHTML='<div class="scan-item" style="color:#666;cursor:default">未找到網路</div>';
     }else{
@@ -1524,11 +1996,16 @@ async function scanWifi(){
         const bar=pct>66?'▂▄▆█':pct>33?'▂▄▆':'▂▄';
         const el=document.createElement('div');
         el.className='scan-item';
-        el.innerHTML=`<span>${n.secured?'🔒':'🔓'} ${n.ssid||'(隱藏網路)'}</span><span class="scan-rssi">${bar} ${n.rssi} dBm</span>`;
+        // SSID 是附近任何人都能取的名字：只能當文字放，不能進 innerHTML
+        const nm=document.createElement('span');
+        nm.textContent=(n.secured?'🔒':'🔓')+' '+(n.ssid||'(隱藏網路)');
+        const rs=document.createElement('span');
+        rs.className='scan-rssi';rs.textContent=`${bar} ${n.rssi} dBm`;
+        el.append(nm,rs);
         el.onclick=()=>{
-          document.getElementById('ci').value=n.ssid;
+          document.getElementById('wn-ssid').value=n.ssid;
           list.style.display='none';
-          document.getElementById('cp').focus();
+          document.getElementById('wn-pass').focus();
         };
         list.appendChild(el);
       });
@@ -1541,8 +2018,9 @@ async function scanWifi(){
   btn.disabled=false;btn.textContent='🔍 掃描';
 }
 
-const STOP_REASON=['SOC 達標','手動停止','故障','緊急停止','BMS 停止','計時完成','電壓達標'];
-const STOP_CLS=['hist-reason-0','hist-reason-1','hist-reason-2','hist-reason-3','hist-reason-4','hist-reason-5','hist-reason-6'];
+const fmtAh=a=>a.toFixed(a<10?2:1)+' Ah';   // 充入 Ah（2026-10-22）
+const STOP_REASON=['SOC 達標','手動停止','故障','緊急停止','BMS 停止','計時完成','電壓達標','電量達標'];
+const STOP_CLS=['hist-reason-0','hist-reason-1','hist-reason-2','hist-reason-3','hist-reason-4','hist-reason-5','hist-reason-0','hist-reason-0'];
 
 
 /* ══ 充電紀錄 ═══════════════════════════════════════════════════════════════
@@ -1778,6 +2256,64 @@ function paintDetail(sid){
 
 /* ── 清單 ───────────────────────────────────────────────────────────────── */
 
+function fmtWhen(ep){
+  return new Date(ep*1000).toLocaleString(window.I18N?I18N.locale:'zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+}
+
+/* ── 月充電量（/energy）──────────────────────────────────────────────────── */
+// 充進電池的直流電量，不是電費單的度數：牆上用的電還要除以電源效率。
+// 沒接 PSU 時電流用設定值估，那部分畫淡色。舊韌體沒有 /energy → 整塊不顯示。
+async function loadEnergy(){
+  const box=document.getElementById('energy-box');
+  let d;
+  try{const r=await fetch('/energy');if(!r.ok)throw 0;d=await r.json();}
+  catch(e){box.style.display='none';return;}
+  const by={};(d.months||[]).forEach(m=>by[m.ym]=m);
+  // 最近 12 個月（含這個月），沒資料的月份畫 0
+  const now=new Date(), list=[];
+  for(let i=11;i>=0;i--){
+    const t=new Date(now.getFullYear(),now.getMonth()-i,1);
+    const ym=`${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}`;
+    list.push(Object.assign({ym,mo:t.getMonth()+1,wh:0,est_wh:0,sessions:0,est_sessions:0},by[ym]||{}));
+  }
+  const cur=list[11], eff=(d.psu_eff||90)/100, price=d.kwh_price||0;
+  const kwh=w=>(w/1000).toFixed(w<10000?2:1);
+  // Ah 只在這個月每一次都有 Ah 時顯示（更新韌體那個月之前的紀錄沒有，加起來會偏少）
+  const ahOk=m=>m.sessions>0&&typeof m.ah==='number'&&m.ah_sessions===m.sessions;
+  let head=ahOk(cur)?`<span>本月充入 <b>${kwh(cur.wh)} kWh</b>（${Math.round(cur.ah)} Ah，${cur.sessions} 次）</span>`
+                    :`<span>本月充入 <b>${kwh(cur.wh)} kWh</b>（${cur.sessions} 次）</span>`;
+  if(price>0){
+    const grid=cur.wh/1000/eff;
+    head+=`<span>約 ${grid.toFixed(1)} 度 · 約 NT$${Math.round(grid*price)}</span>`;
+  }
+  // SVG 長條圖：手寫，AP 模式沒有網路，不能用 CDN 函式庫
+  const W=320,H=120,ML=4,MR=4,MT=12,MB=16,bw=(W-ML-MR)/12;
+  const max=Math.max(1,...list.map(m=>m.wh));
+  let svg=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="最近 12 個月的充入電量">`;
+  list.forEach((m,i)=>{
+    const x=ML+i*bw+bw*0.15, w=bw*0.7, ph=H-MT-MB;
+    const hAll=m.wh/max*ph, hEst=m.est_wh/max*ph, y=MT+ph-hAll;
+    const tip=(ahOk(m)?`${m.ym}：${kwh(m.wh)} kWh，${Math.round(m.ah)} Ah，${m.sessions} 次`:`${m.ym}：${kwh(m.wh)} kWh，${m.sessions} 次`)+(m.est_wh>0?`（估算 ${kwh(m.est_wh)} kWh）`:'')
+             +(price>0&&m.wh>0?`，約 NT$${Math.round(m.wh/1000/eff*price)}`:'');
+    svg+=`<g><title>${tip}</title>`
+        +`<rect x="${x.toFixed(1)}" y="${MT}" width="${w.toFixed(1)}" height="${ph}" fill="transparent"/>`
+        +(hAll-hEst>0?`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${(hAll-hEst).toFixed(1)}" fill="#3a8a4a"/>`:'')
+        +(hEst>0?`<rect x="${x.toFixed(1)}" y="${(y+hAll-hEst).toFixed(1)}" width="${w.toFixed(1)}" height="${hEst.toFixed(1)}" fill="#25452c"/>`:'')
+        +`</g>`;
+    if(m.wh>0&&i===11)svg+=`<text x="${(x+w/2).toFixed(1)}" y="${(y-3).toFixed(1)}" fill="#aaa" font-size="9" text-anchor="middle">${kwh(m.wh)}</text>`;
+    svg+=`<text x="${(x+w/2).toFixed(1)}" y="${H-4}" fill="${i===11?'#aaa':'#555'}" font-size="9" text-anchor="middle">${m.mo}月</text>`;
+  });
+  svg+='</svg>';
+  const notes=[];
+  if(list.some(m=>m.est_wh>0))notes.push('淡色為估算：沒接可程式電源時，電流以「最大電流」設定值計算');
+  if(d.undated>0)notes.push(`${d.undated} 次充電開始時控制器還沒對到網路時間，未計入`);
+  notes.push(price>0?`電費以電源效率 ${d.psu_eff||90}%、每度 ${price} 元換算，僅供參考`
+                    :'這是充進電池的電量；在設定填入每度電價，可換算成大約的電費');
+  box.innerHTML=`<div class="en-head">${head}</div><div class="en-chart">${svg}</div>`
+               +`<div class="en-note">${notes.join('<br>')}</div>`;
+  box.style.display='';
+}
+
 function rowHtml(r){
   const sid=r.session_id||0;
   const can=sid&&TR.haveTrace.has(sid);   // 曲線/Log 只在 RAM，重開機就沒了
@@ -1790,17 +2326,15 @@ function rowHtml(r){
   let cells;
   if(r.kind==='trace'){
     // 只有 trace、沒有 NVS 紀錄 → 沒進到 CHARGING 就結束的嘗試
-    const when=r.start_epoch
-      ?new Date(r.start_epoch*1000).toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
-      :`開機 +${fmtDur(r.start_uptime_ms)}`;
-    cells=`<td>${when}</td><td>—</td><td>—</td>`
+    const when=r.start_epoch?fmtWhen(r.start_epoch):`開機 +${fmtDur(r.start_uptime_ms)}`;
+    cells=`<td>${when}</td><td>—</td><td>—</td><td>—</td>`
          +`<td><span style="color:#886">未完成</span></td>`;
   }else{
     const dur=r.duration_s>=3600
       ?`${Math.floor(r.duration_s/3600)}h ${String(Math.floor(r.duration_s%3600/60)).padStart(2,'0')}m`
       :`${String(Math.floor(r.duration_s/60)).padStart(2,'0')}:${String(r.duration_s%60).padStart(2,'0')}`;
     const whEst=r.energy_estimated?'<span style="color:#555;font-size:.75em"> (預估)</span>':'';
-    const ri=Math.min(r.stop_reason,6);
+    const ri=Math.min(r.stop_reason,STOP_REASON.length-1);
     let reasonText=STOP_REASON[ri];
     if(r.stop_reason===6&&r.stop_voltage_v)reasonText=`${r.stop_voltage_v.toFixed(1)} V`;
     // 故障／緊急停止只寫「故障」對使用者毫無幫助，等於逼他去展開 Log 自己猜。
@@ -1811,7 +2345,11 @@ function rowHtml(r){
       const ft=FAULTS[fs].title;
       reasonText=(typeof ft==='function')?ft(r.fault_ctx_a|0,0):ft;
     }
-    cells=`<td>${dur}</td><td>${r.energy_wh.toFixed(2)} Wh${whEst}</td>`
+    // 開始時間：2026-10-17 之前的紀錄與一直沒對到時的那幾輪沒有（0）
+    const when=r.start_epoch?fmtWhen(r.start_epoch):'<span style="color:#444">—</span>';
+    // Ah：2026-10-22 之前的紀錄沒有這個欄位，只顯示 Wh（不顯示 0 Ah）
+    const ahHist=(typeof r.ah==='number')?`<br><span style="color:#777;font-size:.75em">${fmtAh(r.ah)}</span>`:'';
+    cells=`<td>${when}</td><td>${dur}</td><td>${r.energy_wh.toFixed(2)} Wh${whEst}${ahHist}</td>`
          +`<td>${r.soc_start}% → ${r.soc_end}%</td>`
          +`<td><span class="${STOP_CLS[ri]}">${reasonText}</span></td>`;
   }
@@ -1820,14 +2358,15 @@ function rowHtml(r){
           +`<td class="cr">${cr}</td>${cells}</tr>`;
   if(can){
     html+=`<tr class="hdet" id="hdet-${sid}" style="display:none">`
-         +`<td colspan="5"><div class="hdet-in"></div></td></tr>`;
+         +`<td colspan="6"><div class="hdet-in"></div></td></tr>`;
   }
   return html;
 }
 
 async function loadHistory(){
+  loadEnergy();
   const tbody=document.getElementById('hist-rows');
-  tbody.innerHTML='<tr><td colspan="5" style="color:#444;text-align:center;padding:12px">讀取中…</td></tr>';
+  tbody.innerHTML='<tr><td colspan="6" style="color:#444;text-align:center;padding:12px">讀取中…</td></tr>';
   try{
     // 兩個來源一起抓：NVS 摘要 + RAM 裡還在的 trace session
     const [hist,tr]=await Promise.all([
@@ -1847,14 +2386,14 @@ async function loadHistory(){
     rows.sort((a,b)=>(b.session_id||0)-(a.session_id||0));
 
     if(!rows.length){
-      tbody.innerHTML='<tr><td colspan="5" style="color:#444;text-align:center;padding:12px">尚無紀錄</td></tr>';
+      tbody.innerHTML='<tr><td colspan="6" style="color:#444;text-align:center;padding:12px">尚無紀錄</td></tr>';
       return;
     }
     TR.rows=rows;
     TR.open.clear();
     tbody.innerHTML=rows.map(rowHtml).join('');
   }catch(e){
-    tbody.innerHTML='<tr><td colspan="5" style="color:#f55;text-align:center;padding:12px">✗ 讀取失敗</td></tr>';
+    tbody.innerHTML='<tr><td colspan="6" style="color:#f55;text-align:center;padding:12px">✗ 讀取失敗</td></tr>';
   }
 }
 function checkAutoStart(){

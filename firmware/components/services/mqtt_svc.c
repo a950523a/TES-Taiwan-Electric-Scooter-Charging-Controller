@@ -54,6 +54,8 @@ static const char *state_str(tes_state_t s)
     }
 }
 
+extern volatile float g_session_ah;   // task_tes_sm.c
+
 static int build_status_json(char *buf, size_t len)
 {
     tes_snapshot_t snap = {0};
@@ -66,7 +68,8 @@ static int build_status_json(char *buf, size_t len)
         "\"power_w\":%.1f,\"energy_wh\":%.2f,\"psu_connected\":%s,"
         "\"soc\":%d,\"target_soc\":%d,"
         "\"elapsed_seconds\":%lu,\"remaining_seconds\":%lu,"
-        "\"fault\":%s,\"charge_complete\":%s,\"timer_running\":%s}",
+        "\"fault\":%s,\"charge_complete\":%s,\"timer_running\":%s,"
+        "\"remote_cmd\":%s,\"stop_mode\":%d,\"stop_energy\":%.1f,\"ah\":%.2f}",
         state_str(snap.state),
         snap.output_voltage, snap.output_current,
         snap.output_voltage * snap.output_current, snap.energy_wh,
@@ -76,7 +79,15 @@ static int build_status_json(char *buf, size_t len)
         (unsigned long)snap.remaining_seconds,
         snap.fault_latched   ? "true" : "false",
         snap.charge_complete ? "true" : "false",
-        snap.timer_running   ? "true" : "false");
+        snap.timer_running   ? "true" : "false",
+        // 有沒有訂閱 cmd：App 在外面讀不到 /config，靠這個決定要不要顯示遠端啟停。
+        // 以連線時的設定為準（訂閱只在 MQTT_EVENT_CONNECTED 做）——改了開關要重新啟動才生效，
+        // 這裡報的是 config 值，所以重開前可能和實際訂閱不一致
+        config_svc_get()->mqtt_cmd_enabled ? "true" : "false",
+        // 停止條件：App 在外面也要能畫「已充入 / 目標 kWh」（2026-10-17）
+        (int)config_svc_get()->stop_mode, config_svc_get()->stop_energy_wh / 1000.0,
+        // 本次充入 Ah（2026-10-22）
+        (double)g_session_ah);
 }
 
 static void mqtt_event_handler(void *arg, esp_event_base_t base,
@@ -97,7 +108,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
             ESP_LOGI(TAG, "remote command disabled — status publish only");
         }
         {
-            char buf[384];
+            char buf[448];
             build_status_json(buf, sizeof(buf));
             esp_mqtt_client_publish(evt->client, s_topic_status, buf, 0, 0, 1);
         }
@@ -215,7 +226,7 @@ void task_mqtt(void *arg)
 
         if (!atomic_load(&s_mqtt_connected)) continue;
 
-        char buf[384];
+        char buf[448];
         build_status_json(buf, sizeof(buf));
         esp_mqtt_client_publish(s_client, s_topic_status, buf, 0, 0, 1);
     }
