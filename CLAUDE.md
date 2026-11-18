@@ -636,29 +636,29 @@ Details, and what is deliberately left undone, in the private hardware repo's CL
 Note that V1.3 is **not compatible with the shipped firmware constant**: its divider
 reads 38.954, deployed units read 30.000.
 
-**⚠️ On `main`, in no release yet.** Eight commits from 2026-09-11 to 09-13 sit on
-`main` above the v3.5.0 tag. Three of them change how the device behaves, so anything
-built from `main` is **not** what a deployed unit is running:
+**Releases and branches (updated 2026-11-18 for v3.7.0).** The version string comes from `git describe`
+(tag), not from a file — there is nothing to bump. v3.6.0 was the first release to carry the CSRF
+header requirement, MQTT TLS and ESP-IDF v5.5.5 (those were what the old "on `main`, in no release yet"
+note warned about; they have shipped since). **v3.7.0 = `dev` merged into `main`** (merge commit "Merge dev
+into main for v3.7.0", precedent `4b3e69b` for v3.6.0; `main` was an ancestor of `dev`, so it needs `--no-ff`
+to get a merge commit at all). About 50 commits since v3.6.2, among them:
 
-| | Consequence |
+| Area | What changed |
 |---|---|
-| CSRF protection on the seven state-changing endpoints | `curl` and scripts must send `X-TES-Request: 1` or get 403 — including `POST /ota/upload` |
-| MQTT TLS + `mqtt_cmd` opt-out | new NVS key, defaults to true (see **Security**) |
-| ESP-IDF v5.5.5 | CI and the dev machine; v3.5.0 itself was built with v5.5.1 |
+| OLED / UI | Chinese UI, animations, screensaver; settings menu in six category pages; web UI and push notifications in English and Chinese; completion screen returns to standby |
+| Charging | kWh stop mode; charge delivered in Ah (live, per session, per month; history migrated); STOP cancels the handshake; **vehicle CAN-loss watchdog (12.5)**; Max Current capped by the power node's rated current; measured current from the node + hard over-current stop |
+| Auto-start (Beta) | four fixes found in the PC simulator (VP kept through ENDING, stale 0x500 cleared on return to IDLE, post-session 0x5F0 ignored, PSU follows a 0 A request) and ENDING holds the main relay until current ≤ 1 A (max 0.5 s) when the PSU is commandable |
+| Scheduled charging | now marked **[Beta]** (OLED, web, this file); no functional change |
+| Network / OTA | up to 5 saved WiFi networks and a settable hotspot password; WiFi/lwIP/mbedTLS buffers moved to PSRAM; OTA rollback (automatic and on request), one OTA state for online and upload; connected-devices view and node firmware relay (`POST /node/upload`) |
+| Power node link | PSU-Link `INF`, `$CHN`, `$NET`; ESP-NOW handshake held while WiFi scans |
 
-Pushing `main` deploys GitHub Pages, which republishes `tes_charger_flash.bin` on the
-public first-flash tool — so a push is what actually puts these in front of users, tag
-or no tag. (It did, on 2026-09-15: main now builds green and the published binary
-carries the CSRF header requirement. The Releases the OTA button pulls from are still
-v3.5.0, which does not — only re-flashed units have it.)
+**Not tested on hardware at the time of the v3.7.0 merge:** the vehicle CAN-loss watchdog and its OLED/web
+text, the four auto-start fixes, the ENDING relay hold (all three verified only in the PC simulator and a host
+harness), plus the items in the private pending-verification list. Scheduled charging is Beta for that reason.
 
-**`main` carries firmware only; the V1.3 hardware work stayed on `dev`** (decided
-2026-09-15) — and since 2026-10-04 the hardware is not in this repo at all (see
-**Hardware** above). Do **not** fast-forward `main` to `dev` — pick the firmware commits across
-deliberately, as was done for the eight above and for the CI fix (`ff3a831`, a
-cherry-pick of `0794ad3`). That cherry-pick means the branches have diverged, so bringing
-`dev` over later needs a merge commit rather than a fast-forward; the workflow file is
-already identical on both sides, so it will not conflict.
+Pushing `main` deploys GitHub Pages, which republishes `tes_charger_flash.bin` on the public first-flash tool,
+so a push is what puts a release in front of users. **`main` carries firmware only** (hardware left this repo
+2026-10-04, see **Hardware**). Never fast-forward `main` to `dev` — merge with a merge commit.
 
 **Git history was rewritten on 2026-09-29 — every commit hash before that date
 changed.** The twelve prototype photos in `docs/images/` (added 2025-08-04) carried
