@@ -308,7 +308,7 @@ last 0x500 received, so with the bus gone the SM used to keep believing the vehi
 `inputs.vehicle_can_lost` when, after the first 0x500/0x501/0x5F0 of the session (reset on IDLE →
 PARAM_EXCHANGE), none has arrived for `VEH_CAN_LOST_MS` (1 s); never in IDLE. The SM: PARAM_EXCHANGE …
 CHARGING → `FAULT_SRC_VEHICLE_TIMEOUT` with **`fault_ctx_a` = the state (1–3) and `fault_ctx_b` = `0x100 |`
-last 0x500 status**; ENDING → FINALIZE at once (not a fault). The `0x100` tells it apart from the handshake
+last 0x500 status**; ENDING → FINALIZE (not a fault) — but only after our own main-relay hold has finished (2026-11-18, coordinator review): CAN loss only means "stop waiting for the vehicle's contactor-open", it does not skip the wait-for-current ≤ 1 A (max `ENDING_RELAY_WAIT_MS` = 0.5 s) when the PSU is commandable, so the relay never opens under load because of it; FINALIZE comes one tick after the relay opened (host-checked with a throwaway harness: stuck 10 A → relay opens at 500 ms, FINALIZE at 510 ms; current gone at 200 ms → 200/210 ms; knob PSU or no current → 10/20 ms). The `0x100` tells it apart from the handshake
 timeout (ctx_a = seconds waited, ≥ 15); charge history keeps only ctx_a, so the web/app title uses
 `b & 0x100 || a <= 3`. OLED `Car CAN lost` / 車輛CAN中斷, web `FAULTS[1]` and the app's `faults.ts` say so. Same
 design as the basic model (STM32 repo, simulator-verified there). Host-tested in a throwaway harness (charging
@@ -1155,7 +1155,7 @@ vehicle flow (and the iE125's post-charge 0x5F0):
 3. **The iE125's post-charge 0x5F0 became a real emergency.** The guard relied on `charge_complete_latched`, but
    the vehicle releases CP before sending it, which clears the latch first → EMERGENCY → VP off → wake → bug 1.
    The SM now also ignores vehicle 0x5F0 for `POST_SESSION_5F0_MS` (15 s) after any session returns to IDLE
-   (`session_end_ms`), and in FAULT (outputs are already off; escalating only overwrote the real fault reason).
+   (`session_end_ms`), and in FAULT (outputs are already off; escalating only overwrote the real fault reason). Accepted on review (2026-11-18): in auto mode FAULT keeps VP on, so a real vehicle E-stop during FAULT no longer cuts VP — acceptable because FAULT has the main relay, PSU output and coupler lock all off, and VP is only the wake-up signal, never a charging path; the hardware E-stop button still works in every state.
 4. **(both modes, with a PSU link) the PSU did not follow a 0 A request in CHARGING.** It updated only for
    `bms_req > 0`, so when the vehicle asked for 0 A to stop, the LianMing stayed at the last value and the vehicle
    opened its contactor under load after its timeout. It now follows the request down to 0 (ENDING already sent 0 A).
