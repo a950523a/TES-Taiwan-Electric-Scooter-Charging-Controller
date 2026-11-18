@@ -131,18 +131,15 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
     // 「接觸器已斷開」直到 10 秒逾時。
     //   握手～充電中 → 故障（VEHICLE_TIMEOUT，ctx_b 的 0x100 = CAN 中斷，
     //                  與 PARAM_EXCHANGE 等不到許可的逾時區分；顯示層據此換文字）
-    //   ENDING      → 本來就在停，直接結束，不算故障
+    //   ENDING      → 本來就在停，不算故障；不再等車端接觸器，但主繼電器保持邏輯照跑，
+    //                 斷開之後才結束（最多多等 ENDING_RELAY_WAIT_MS）
     if (in->vehicle_can_lost) {
         if (sm->state >= TES_STATE_PARAM_EXCHANGE && sm->state <= TES_STATE_CHARGING) {
             enter_fault(sm, out, in->tick_ms, FAULT_SRC_VEHICLE_TIMEOUT,
                         (uint16_t)sm->state, (uint16_t)(0x100u | in->vehicle_status.status_flags));
-        } else if (sm->state == TES_STATE_ENDING) {
-            out->coupler_lock = false;
-            sm->status_508.status_flags &= ~C508_ST_COUPLER_LOCKED;
-            sm->relay_open_delay_ms = 0;
-            sm->state               = TES_STATE_FINALIZE;
-            sm->state_start_ms      = in->tick_ms;
         }
+        // ENDING：不在這裡處理。CAN 中斷只是「不再等車端的接觸器已斷開」，我們自己的帶載保護
+        // （主繼電器等電流降下來）照跑，見 ENDING 的 finalize 條件（2026-11-18，總協調審查要求）
     }
 
     // 主狀態機
@@ -369,6 +366,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
         // 電源還沒降下來觸點就分開 —— 每次結束都帶載斷開、燒觸點。現在電源可命令時先等實測電流
         // ≤ ENDING_RELAY_I_A，最多 ENDING_RELAY_WAIT_MS；斷了就不再閉合。旋鈕電源（沒有連線或不能命令）
         // 等了也不會降，照舊立刻斷
+        const bool relay_was_open = sm->ending_relay_open;   // 本 tick 之前就斷了（見下面 CAN 中斷的結束條件）
         {
             float i_now = in->current_measured ? in->measured_current : in->psu_current;
             bool  hold  = !sm->ending_relay_open && in->psu_connected && in->psu_commandable &&
@@ -387,6 +385,16 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
         }
 
         const tes_vehicle_status_t *vs = &in->vehicle_status;
+        // 車端 CAN 中斷（12.5）：接觸器狀態再也等不到，主繼電器斷開之後（至少隔一個 tick）
+        // 直接結束，不用等 250 ms／10 s。電子鎖在 ENDING 一開始就不再輸出（輸出每 tick 歸零）
+        if (in->vehicle_can_lost && relay_was_open) {
+            out->coupler_lock = false;
+            sm->status_508.status_flags &= ~C508_ST_COUPLER_LOCKED;
+            sm->relay_open_delay_ms = 0;
+            sm->state               = TES_STATE_FINALIZE;
+            sm->state_start_ms      = in->tick_ms;
+            break;
+        }
         if (in->tick_ms - sm->relay_open_delay_ms >= 250u) {
             sm->status_508.status_flags |=  C508_ST_STOP_CONTROL;
             sm->status_508.status_flags &= ~C508_ST_CHARGING;
