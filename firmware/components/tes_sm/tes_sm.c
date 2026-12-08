@@ -635,17 +635,17 @@ static bool check_over_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_o
 }
 
 // 量不到電流 → FAULT_SRC_PSU_LOST（ctx_b = PSU_LOST_NO_OUTPUT | 車端請求）。
-// 只在有實測電流、電源不能被命令時判斷（旋鈕電源＋電流量測節點）：
-//   * 可命令的電源（聯明）斷電時連線一起斷，已經由 psu_session_connected 的 PSU_LOST 處理；
-//     它的「讀不到電流」照舊交給 task_tes_sm 的 isense_check（當成讀值不可信）
-//   * 沒有實測電流（沒裝節點）時不知道電流，這條不適用 —— 見 CLAUDE.md「Supply loss with a knob PSU」
+// 有實測電流就判斷：旋鈕電源＋電流量測節點，以及可命令的電源（聯明，2026-12-08 總協調要求：它的控制器
+// 在插座斷電後可能還活著 —— 連線在、輸出 0 —— 連線斷的 PSU_LOST 就抓不到）。
+// 沒有實測電流（沒裝節點）時不知道電流，這條不適用 —— 見 CLAUDE.md「Supply loss with a knob PSU」。
+// 取代了 task_tes_sm 的 isense_check（同一個條件，以前是把讀值判成不可信、退回 ADC-only 繼續充）
 // 為什麼停而不是只提示：電源沒有輸出時車子不會自己斷接觸器（電池反而倒灌回電源），能讓這一輪結束的
 // 只有我們。電流感測線接反看起來一模一樣 —— 那樣過電流保護也是瞎的，每次 10 秒就停、逼使用者修好，
 // 比照舊沒有保護地充下去好。電源旋鈕電壓開得比電池低（根本充不進去）也會停，同樣是對的
 static bool check_no_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
 {
     uint16_t req = in->vehicle_status.charge_current_cmd;
-    if (!in->current_measured || in->psu_commandable || req < NO_CURRENT_REQ_01A ||
+    if (!in->current_measured || req < NO_CURRENT_REQ_01A ||
         in->measured_current >= NO_CURRENT_LOW_A) {
         sm->no_current_since = 0;
         return false;

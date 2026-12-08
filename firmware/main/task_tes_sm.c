@@ -13,7 +13,6 @@
 #include "services/trace_svc.h"
 #include "services/log_svc.h"
 #include "services/auto_volt.h"
-#include "services/isense_check.h"
 #include "services/ota_svc.h"
 #include "psu_link/psu_link.h"
 #include "platform/platform.h"
@@ -41,9 +40,8 @@ static float    s_session_end_v         = 0.0f; // output voltage the tick we le
 static uint32_t s_session_start_epoch   = 0;    // 進入 CHARGING 的 Unix 秒；0 = 當時還沒對時
 static uint32_t s_session_start_up_ms   = 0;    // 同一刻的開機毫秒，之後對到時用來回推
 static bool     s_session_psu_seen      = false; // PSU connected at any tick during session
-static isense_check_t s_isense;                  // 實測電流讀不到的偵測（零初始化 = isense_check_init）
-
-// 實測電流被判定不可信（isense_check 觸發，保持到重開機）。/status 的 isense_suspect，還沒有畫面顯示
+// /status 的 isense_suspect。2026-12-08 起一律 false：isense_check（量不到電流就把讀值判成不可信、
+// 退回 ADC-only 繼續充）拿掉了，同一個條件改成 tes_sm.c check_no_current() 停機。欄位留著給舊 App
 volatile bool g_isense_suspect = false;
 
 // 本次充入 Ah（充電中有效，其他狀態 0）。tes_snapshot_t 在 TES-Protocol 子模組裡、三個 repo 共用，
@@ -418,23 +416,14 @@ void task_tes_sm(void *arg)
         inputs.psu_current   = psu.current;
 
         // 實測電流（2026-10-17）：節點宣告會報電流（CAP REPORT_I）而且這一筆有效。
-        // LianMing 與只量電流的量測節點都算；isense_check 判定讀值不可信後就不用（保持到重開機）
+        // LianMing 與只量電流的量測節點都算
         bool i_reported = psu.connected && psu.caps_known && (psu.caps & PSU_CAP_REPORT_I);
         bool i_valid    = i_reported && (psu.flags & PSU_ST_I_VALID);
         // 可命令 = 節點接受 SET 電流（LianMing）。量測節點不行：硬過電流只對它做
         bool i_commandable = psu.connected && psu.caps_known && (psu.caps & PSU_CAP_SET_I);
-        // isense_check 只管可命令的電源（2026-12-08）。旋鈕電源＋量測節點「要求電流卻量不到」時
-        // 狀態機自己停（tes_sm.c check_no_current，FAULT_SRC_PSU_LOST）—— 不能在那之前先把讀值判成
-        // 不可信、退回沒有實測的做法：那正是「插座斷電、電池倒灌、充電停不下來」的情況
-        if (isense_check_step(&s_isense, i_reported && i_commandable && s_sm.state == TES_STATE_CHARGING,
-                              inputs.vehicle_status.charge_current_cmd,
-                              i_valid ? (int32_t)(psu.current * 1000.0f) : 0, inputs.tick_ms)) {
-            g_isense_suspect = true;
-            ESP_LOGW(TAG, "measured current stays ~0 A while the vehicle asks for %.1f A: "
-                          "check the current sensor wiring / PSU output — ignoring it until reboot",
-                     inputs.vehicle_status.charge_current_cmd / 10.0f);
-        }
-        inputs.current_measured = i_valid && !(s_isense.tripped && i_commandable);   // 換成量測節點時舊的判定不算
+        // 「要求電流卻量不到」不再把讀值判成不可信（舊的 isense_check，2026-12-08 拿掉）：那會退回 ADC-only
+        // 繼續充 —— 正是「插座斷電、電池倒灌、充電停不下來」的情況。改由狀態機停機（tes_sm.c check_no_current）
+        inputs.current_measured = i_valid;
         inputs.measured_current = psu.current;
         inputs.psu_commandable  = i_commandable;
 

@@ -322,7 +322,7 @@ Max Current setting when nothing is measured), and the vehicle never ends the se
 
 | Setup | Covered? |
 |---|---|
-| Commandable PSU (LianMing) | When its link drops with the mains → `psu_session_connected` → `FAULT_SRC_PSU_LOST` (ctx_b 0). **If the LianMing controller stays powered** (link up, output dead) nothing stops it: `isense_check` only distrusts the reading and charging carries on ADC-only. Not checked on hardware; extending `check_no_current()` to commandable PSUs is a one-condition change (LianMing reports its own current, so the wired-backwards case does not exist there) |
+| Commandable PSU (LianMing) | Link drops with the mains → `FAULT_SRC_PSU_LOST` (ctx_b 0). Controller stays powered (link up, output 0) → the no-current stop, ctx_b `0x8000` (added 2026-12-08 at the coordinator's request; not tested on hardware) |
 | Knob PSU + meter node | **Yes, since 2026-12-08**: no current for 10 s → `FAULT_SRC_PSU_LOST`, ctx_b `0x8000`; if the node itself loses power, the link-loss rule fires instead |
 | Knob PSU, no node (ADC-only, every unit in the field) | **No.** Nothing in the firmware knows the current |
 
@@ -945,14 +945,13 @@ so Max Current is capped at 15 A by the mechanism below). With it:
 - **Hard over-current**: measured > Max Current + 1.5 A for 1 s → `FAULT_SRC_OVER_CURRENT` (0x508 bit1, device
   abnormal). Only when the PSU cannot be commanded (no `PSU_CAP_SET_I`) — a commanded PSU's current is ours.
   Measured above the vehicle's request is **not** stopped; the vehicle decides.
-- **No current → stop (2026-12-08), knob PSU + meter node only** (`psu_commandable` false): vehicle asks ≥ 2 A,
+- **No current → stop (2026-12-08), any PSU that reports current** (meter node, and LianMing since the same day): vehicle asks ≥ 2 A,
   measured < 0.3 A for 10 s → `FAULT_SRC_PSU_LOST` with **`fault_ctx_b` = `0x8000 |` the request (0.1 A)**
   (`tes_sm.c` `check_no_current()`, thresholds = the basic model's `isense_check`). See **Supply loss with a knob
   PSU** below for why it stops rather than warns.
-- `isense_check` (`services/isense_check.c`): vehicle asks ≥ 2 A but the measured current stays < 0.3 A for
-  10 s (a shunt wired backwards reads 0) → the reading is distrusted until reboot (`/status` `isense_suspect`).
-  **Commandable PSUs (LianMing) only since 2026-12-08** — on a meter node the same condition is the stop above;
-  distrusting the reading first would have fallen back to ADC-only and kept charging.
+- `isense_check` (the same condition → distrust the reading until reboot and fall back to ADC-only) was
+  **removed on 2026-12-08**: falling back meant charging on through a dead supply. The stop above replaces it.
+  `/status` `isense_suspect` stays, always false, for older apps.
 - Negative measured current (PSU-Link `i_ca` is `int16_t`; a two-way sensor sees battery back-feed or a zero
   offset) is clamped to 0 (`measured_01a()`). Before 2026-12-08 the `uint16_t` cast wrapped it to ~65 000, so
   0x509 reported nonsense and the hard over-current fault tripped after 1 s.

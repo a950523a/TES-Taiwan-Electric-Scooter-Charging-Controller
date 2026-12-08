@@ -34,7 +34,7 @@ typedef struct {
     float    psu_voltage;           // V，PSU 回報
     float    psu_current;           // A，PSU 回報
     // 實測電流（2026-10-17）：電源節點回報了有效電流（LianMing，或只量電流的量測節點），
-    // 而且 isense_check 沒判定讀值不可信。true 時 0x509、即時顯示、充電量都用 measured_current
+    // true 時 0x509、即時顯示、充電量都用 measured_current；讀到 ~0 A 時 tes_sm 的 check_no_current 會停機
     bool     current_measured;
     float    measured_current;      // A
     // 電源能不能被命令（節點接受 SET 電流）。不能命令（旋鈕電源＋量測節點）時才做硬過電流保護：

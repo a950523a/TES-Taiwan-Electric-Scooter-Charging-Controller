@@ -661,7 +661,7 @@ static void fault_src_text(uint8_t src, uint16_t ctx_a, uint16_t ctx_b, const ch
         *l1 = L("Car contactor open", ZH("車輛接觸器沒閉合"));
         *l2 = L("Vehicle-side issue", ZH("車輛端的問題")); break;
     case FAULT_SRC_PSU_LOST:
-        // ctx_b 0x8000 = 節點還連著、但電源沒有輸出（tes_sm.c check_no_current，2026-12-08）
+        // ctx_b 0x8000 = 連線還在、但電源沒有輸出（tes_sm.c check_no_current，2026-12-08；量測節點或聯明）
         if (ctx_b & 0x8000u) {
             *l1 = L("PSU no output",      ZH("電源沒有輸出"));
             *l2 = L("Check outlet / PSU", ZH("檢查插座與電源")); break;
