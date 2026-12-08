@@ -917,6 +917,23 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     else
         snprintf(buf, sizeof(buf), "REQ: --V --A");
     display_driver_draw_str(0, ybot, buf);
+    // 充電中、有剩餘時間、時鐘已對過（NTP）：右下角的按鍵提示換成預計完成時刻
+    //（現在時間＋剩餘時間，跟倒數同一個來源）。時鐘沒對過就照舊顯示提示。
+    time_t t = time(NULL);
+    if (charging && snap->timer_running && snap->remaining_seconds > 0 && t > 1600000000) {
+        time_t eta = t + (time_t)snap->remaining_seconds;
+        struct tm tm;
+        localtime_r(&eta, &tm);
+        if (lang_zh()) {
+            snprintf(buf, sizeof(buf), "%02d:%02d%s", tm.tm_hour, tm.tm_min, ZH("完成"));
+            display_driver_font_zh();
+            display_driver_draw_utf8(128 - display_driver_utf8_width(buf), 63, buf);
+        } else {
+            snprintf(buf, sizeof(buf), "ETA %02d:%02d", tm.tm_hour, tm.tm_min);
+            display_driver_draw_str(128 - 5 * (int)strlen(buf), ybot, buf);
+        }
+        return;
+    }
     if (lang_zh()) {
         display_driver_font_zh();
         display_driver_draw_utf8(128 - display_driver_utf8_width(ZH("長按:設定")), 63, ZH("長按:設定"));

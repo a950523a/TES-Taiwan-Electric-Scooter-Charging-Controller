@@ -953,7 +953,10 @@ async function poll(){
     }else if(d.timer_running&&d.remaining_seconds>0){
       trRow.style.display='flex';
       trLbl.textContent='剩餘時間';
-      document.getElementById('rem').textContent=fmt(d.remaining_seconds);
+      // 預計完成時刻：用手機／電腦自己的時鐘加上剩餘時間（不依賴控制器有沒有對過時）
+      const eta=new Date(Date.now()+d.remaining_seconds*1000);
+      document.getElementById('rem').textContent=fmt(d.remaining_seconds)+'（預計 '+
+        String(eta.getHours()).padStart(2,'0')+':'+String(eta.getMinutes()).padStart(2,'0')+' 完成）';
     }else{
       trRow.style.display='none';
     }

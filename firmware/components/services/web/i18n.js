@@ -315,7 +315,7 @@
     '{} 次充電開始時控制器還沒對到網路時間，未計入': '{} sessions started before the clock was set and are not counted',
     '電費以電源效率 {}%、每度 {} 元換算，僅供參考': 'Cost at {}% PSU efficiency and NT${} per kWh — an estimate only',
     '這是充進電池的電量；在設定填入每度電價，可換算成大約的電費': 'Energy into the battery; enter a price per kWh in Settings for an approximate cost',
-    '開機 +{}': 'Boot +{}', '未完成': 'Incomplete', '尚無紀錄': 'No sessions yet',
+    '開機 +{}': 'Boot +{}', '{}（預計 {} 完成）': '{} (done at about {})','未完成': 'Incomplete', '尚無紀錄': 'No sessions yet',
     '此紀錄的曲線與詳細 Log 已隨控制器斷電清除，僅存摘要': 'This session\'s curve and log were lost at power-off; only the summary remains',
 
     // ── devices.html ──
