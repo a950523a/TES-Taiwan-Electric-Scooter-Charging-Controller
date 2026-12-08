@@ -158,6 +158,9 @@ typedef struct {
 
     // 硬過電流：實測超過最大電流 + OC_HARD_MARGIN_01A 開始的時間，0 = 沒超過
     uint32_t   oc_hard_since;
+    // 量不到電流（電源沒有輸出）：車端要求 ≥ NO_CURRENT_REQ_01A、實測卻 < NO_CURRENT_LOW_A 開始的時間，
+    // 0 = 沒有在累計。見 tes_sm.c check_no_current()
+    uint32_t   no_current_since;
 } tes_sm_t;
 
 // ─── 公開 API ────────────────────────────────────────────────────────────────

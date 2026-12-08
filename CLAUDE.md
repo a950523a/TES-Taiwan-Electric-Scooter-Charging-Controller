@@ -314,6 +314,40 @@ timeout (ctx_a = seconds waited, ≥ 15); charge history keeps only ctx_a, so th
 design as the basic model (STM32 repo, simulator-verified there). Host-tested in a throwaway harness (charging
 → fault, ending → idle, ending without loss unchanged, handshake timeout unchanged, idle ignored).
 
+**Supply loss with a knob PSU (2026-12-08, field report on both models).** The socket feeding a knob PSU loses
+power mid-charge; the PSU stops, but the vehicle keeps its contactor closed and the ~100 V battery feeds back
+through the gun into the PSU output. The 120 V → 12 V buck (and the voltage divider) sit on that same line, on
+the PSU side of our main relay, so the controller stays powered, keeps sending 0x508 "charging" and 0x509 (= the
+Max Current setting when nothing is measured), and the vehicle never ends the session. What covers it:
+
+| Setup | Covered? |
+|---|---|
+| Commandable PSU (LianMing) | When its link drops with the mains → `psu_session_connected` → `FAULT_SRC_PSU_LOST` (ctx_b 0). **If the LianMing controller stays powered** (link up, output dead) nothing stops it: `isense_check` only distrusts the reading and charging carries on ADC-only. Not checked on hardware; extending `check_no_current()` to commandable PSUs is a one-condition change (LianMing reports its own current, so the wired-backwards case does not exist there) |
+| Knob PSU + meter node | **Yes, since 2026-12-08**: no current for 10 s → `FAULT_SRC_PSU_LOST`, ctx_b `0x8000`; if the node itself loses power, the link-loss rule fires instead |
+| Knob PSU, no node (ADC-only, every unit in the field) | **No.** Nothing in the firmware knows the current |
+
+ADC-only signals, evaluated 2026-12-08, **none implemented**:
+- **0x500 fault byte** (incl. bit3 電池電流差異異常): any non-zero byte after 2 s of CHARGING is already
+  `FAULT_SRC_BMS_FAULT`. Charging did not stop in the field, so the iE125 evidently does not flag it.
+  Nothing to add.
+- **Vehicle SOC (0x501)**: rises while charging, flat or falling during back-feed. "No SOC rise for ~15 min
+  while the vehicle asks ≥ 2 A and SOC < 90 %" would bound the outage to minutes instead of forever. The time has
+  to cover 1 % at the lowest current (a 2 kWh pack at 200 W ≈ 6 min). The risks are a BMS whose SOC sticks or
+  jumps, and a missing 0x501 (SOC 0: skip). This is the most promising firmware-only rule, but the iE125's SOC
+  behaviour during a stall has to be confirmed from a trace first.
+- **Output voltage**: in CC the reading is battery + I·R; losing the supply drops it by I·R (≈ 1.5–4.5 V at 15 A,
+  under 1 V at a few amps) and then it drifts down slowly. A sustained fall below the session's running maximum
+  is a usable *second* signal at high current, but too close to noise at low current, and on V1.1/V1.2 the
+  reading clips near 108–114 V. Not reliable alone.
+- **Main relay**: never toggled to probe while charging (decided). It does not need a probe. The buck is on the
+  PSU side, so in the back-feed case *any* stop that opens our relay browns the controller out, CAN goes quiet, and
+  the vehicle opens its contactor (12.5). Whatever rule detects the loss only has to decide to stop.
+- **Hardware** removes the problem for every setup: a series diode (or ideal-diode MOSFET controller rated well
+  above 120 V) between the buck/divider tap and the relay stops back-feed from reaching the controller. The
+  controller then dies with the PSU and the vehicle sees CAN loss. A Schottky at 15 A dissipates ~8–10 W
+  (heatsink). Cheaper alternatives that need no part in the current path: power the controller from the AC
+  side, or sense the AC input.
+
 ### Key Design Decisions vs V2
 
 | V2 Problem | V3 Solution |
@@ -911,8 +945,17 @@ so Max Current is capped at 15 A by the mechanism below). With it:
 - **Hard over-current**: measured > Max Current + 1.5 A for 1 s → `FAULT_SRC_OVER_CURRENT` (0x508 bit1, device
   abnormal). Only when the PSU cannot be commanded (no `PSU_CAP_SET_I`) — a commanded PSU's current is ours.
   Measured above the vehicle's request is **not** stopped; the vehicle decides.
+- **No current → stop (2026-12-08), knob PSU + meter node only** (`psu_commandable` false): vehicle asks ≥ 2 A,
+  measured < 0.3 A for 10 s → `FAULT_SRC_PSU_LOST` with **`fault_ctx_b` = `0x8000 |` the request (0.1 A)**
+  (`tes_sm.c` `check_no_current()`, thresholds = the basic model's `isense_check`). See **Supply loss with a knob
+  PSU** below for why it stops rather than warns.
 - `isense_check` (`services/isense_check.c`): vehicle asks ≥ 2 A but the measured current stays < 0.3 A for
   10 s (a shunt wired backwards reads 0) → the reading is distrusted until reboot (`/status` `isense_suspect`).
+  **Commandable PSUs (LianMing) only since 2026-12-08** — on a meter node the same condition is the stop above;
+  distrusting the reading first would have fallen back to ADC-only and kept charging.
+- Negative measured current (PSU-Link `i_ca` is `int16_t`; a two-way sensor sees battery back-feed or a zero
+  offset) is clamped to 0 (`measured_01a()`). Before 2026-12-08 the `uint16_t` cast wrapped it to ~65 000, so
+  0x509 reported nonsense and the hard over-current fault tripped after 1 s.
 - Output voltage everywhere goes through `output_voltage()`: PSU voltage only when it is > 0, else the ADC. The
   over-voltage end check used to take the PSU voltage whenever the PSU was connected, so a current-only node
   (voltage 0) would have disabled it.

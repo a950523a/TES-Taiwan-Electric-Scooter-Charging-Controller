@@ -421,7 +421,12 @@ void task_tes_sm(void *arg)
         // LianMing 與只量電流的量測節點都算；isense_check 判定讀值不可信後就不用（保持到重開機）
         bool i_reported = psu.connected && psu.caps_known && (psu.caps & PSU_CAP_REPORT_I);
         bool i_valid    = i_reported && (psu.flags & PSU_ST_I_VALID);
-        if (isense_check_step(&s_isense, i_reported && s_sm.state == TES_STATE_CHARGING,
+        // 可命令 = 節點接受 SET 電流（LianMing）。量測節點不行：硬過電流只對它做
+        bool i_commandable = psu.connected && psu.caps_known && (psu.caps & PSU_CAP_SET_I);
+        // isense_check 只管可命令的電源（2026-12-08）。旋鈕電源＋量測節點「要求電流卻量不到」時
+        // 狀態機自己停（tes_sm.c check_no_current，FAULT_SRC_PSU_LOST）—— 不能在那之前先把讀值判成
+        // 不可信、退回沒有實測的做法：那正是「插座斷電、電池倒灌、充電停不下來」的情況
+        if (isense_check_step(&s_isense, i_reported && i_commandable && s_sm.state == TES_STATE_CHARGING,
                               inputs.vehicle_status.charge_current_cmd,
                               i_valid ? (int32_t)(psu.current * 1000.0f) : 0, inputs.tick_ms)) {
             g_isense_suspect = true;
@@ -429,10 +434,9 @@ void task_tes_sm(void *arg)
                           "check the current sensor wiring / PSU output — ignoring it until reboot",
                      inputs.vehicle_status.charge_current_cmd / 10.0f);
         }
-        inputs.current_measured = i_valid && !s_isense.tripped;
+        inputs.current_measured = i_valid && !(s_isense.tripped && i_commandable);   // 換成量測節點時舊的判定不算
         inputs.measured_current = psu.current;
-        // 可命令 = 節點接受 SET 電流（LianMing）。量測節點不行：硬過電流只對它做
-        inputs.psu_commandable  = psu.connected && psu.caps_known && (psu.caps & PSU_CAP_SET_I);
+        inputs.psu_commandable  = i_commandable;
 
         // 一致性快照：這些值會直接進入 0x508/0x509 廣播給 BMS，
         // 不能出現「新電壓 + 舊電流」這種被 setter 寫到一半的組合。

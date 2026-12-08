@@ -29,6 +29,15 @@
 // 硬過電流：實測超過最大電流 1.5 A 持續 1 秒 → FAULT。只在電源不能被命令時判斷
 #define OC_HARD_MARGIN_01A   15u
 #define OC_HARD_MS         1000u
+// 量不到電流 → 停（2026-12-08，現場：充電中插座斷電，旋鈕電源停止輸出，車端接觸器沒斷，電池經充電槍
+// 倒灌回電源輸出端；降壓模組接在同一條線上，控制器照樣有電、照樣回報充電中，充電停不下來）。
+// 門檻與基礎款 isense_check 相同：車端請求 ≥ 2.0 A、實測 < 0.3 A 連續 10 秒
+#define NO_CURRENT_REQ_01A   20u
+#define NO_CURRENT_LOW_A     0.3f
+#define NO_CURRENT_MS     10000u
+// FAULT_SRC_PSU_LOST 的 ctx_b 標記：有這個位元 = 節點還連著，但電源沒有輸出；低 15 位是當時車端請求（0.1 A）。
+// 沒有這個位元（ctx_b = 0）= 和節點失去連線
+#define PSU_LOST_NO_OUTPUT   0x8000u
 
 // ─── 私有函數原型 ──────────────────────────────────────────────────────────────
 
@@ -38,6 +47,7 @@ static void        prepare_periodic_tx(tes_sm_t *sm, const tes_sm_inputs_t *in, 
 static float       output_voltage(const tes_sm_inputs_t *in);
 static uint16_t    reported_current_01a(const tes_sm_t *sm, const tes_sm_inputs_t *in, bool output_on);
 static bool        check_over_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out);
+static bool        check_no_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out);
 static void        run_monitoring(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out);
 static void        update_timer(tes_sm_t *sm, const tes_sm_inputs_t *in);
 
@@ -316,6 +326,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
         case PRECHARGE_STEP_COMPLETE:
             sm->state                 = TES_STATE_CHARGING;
             sm->oc_hard_since         = 0;
+            sm->no_current_since      = 0;
             sm->state_start_ms        = in->tick_ms;
             sm->timer_running         = true;
             sm->elapsed_seconds       = 0;
@@ -580,11 +591,19 @@ static float output_voltage(const tes_sm_inputs_t *in)
     return (in->psu_connected && in->psu_voltage > 0.0f) ? in->psu_voltage : in->measured_voltage;
 }
 
+// 實測電流換成 0.1 A 單位。負值夾成 0：PSU-Link 的量測節點可能回報負值（i_ca 是 int16_t，雙向感測器量到
+// 電池倒灌、或零點偏移），直接轉 uint16_t 會變成 6 萬多 —— 0x509 報給車端一個離譜的電流，硬過電流保護
+// 也會在 1 秒後誤觸發（2026-12-08 寫「量不到電流」的主機測試時發現）
+static uint16_t measured_01a(const tes_sm_inputs_t *in)
+{
+    return in->measured_current > 0.0f ? (uint16_t)(in->measured_current * 10.0f + 0.5f) : 0u;
+}
+
 // 0x509 與即時顯示的電流。有實測值就用實測；PSU 有回報電壓時沿用它的電流；
 // 都沒有就報最大電流設定 —— 報 0 A 車端可能以為沒在充電而中止
 static uint16_t reported_current_01a(const tes_sm_t *sm, const tes_sm_inputs_t *in, bool output_on)
 {
-    if (in->current_measured) return (uint16_t)(in->measured_current * 10.0f + 0.5f);
+    if (in->current_measured) return measured_01a(in);
     if (in->psu_connected && in->psu_voltage > 0.0f) return (uint16_t)(in->psu_current * 10.0f);
     return output_on ? sm->cfg.max_current_01a : 0;
 }
@@ -600,7 +619,7 @@ static bool check_over_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_o
         return false;
     }
     uint32_t now  = in->tick_ms;
-    uint16_t meas = (uint16_t)(in->measured_current * 10.0f + 0.5f);
+    uint16_t meas = measured_01a(in);
     uint16_t hard = (uint16_t)(sm->cfg.max_current_01a + OC_HARD_MARGIN_01A);
     if (meas > hard) {
         if (sm->oc_hard_since == 0) sm->oc_hard_since = now ? now : 1u;
@@ -611,6 +630,35 @@ static bool check_over_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_o
         }
     } else {
         sm->oc_hard_since = 0;
+    }
+    return false;
+}
+
+// 量不到電流 → FAULT_SRC_PSU_LOST（ctx_b = PSU_LOST_NO_OUTPUT | 車端請求）。
+// 只在有實測電流、電源不能被命令時判斷（旋鈕電源＋電流量測節點）：
+//   * 可命令的電源（聯明）斷電時連線一起斷，已經由 psu_session_connected 的 PSU_LOST 處理；
+//     它的「讀不到電流」照舊交給 task_tes_sm 的 isense_check（當成讀值不可信）
+//   * 沒有實測電流（沒裝節點）時不知道電流，這條不適用 —— 見 CLAUDE.md「Supply loss with a knob PSU」
+// 為什麼停而不是只提示：電源沒有輸出時車子不會自己斷接觸器（電池反而倒灌回電源），能讓這一輪結束的
+// 只有我們。電流感測線接反看起來一模一樣 —— 那樣過電流保護也是瞎的，每次 10 秒就停、逼使用者修好，
+// 比照舊沒有保護地充下去好。電源旋鈕電壓開得比電池低（根本充不進去）也會停，同樣是對的
+static bool check_no_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
+{
+    uint16_t req = in->vehicle_status.charge_current_cmd;
+    if (!in->current_measured || in->psu_commandable || req < NO_CURRENT_REQ_01A ||
+        in->measured_current >= NO_CURRENT_LOW_A) {
+        sm->no_current_since = 0;
+        return false;
+    }
+    uint32_t now = in->tick_ms;
+    if (sm->no_current_since == 0) {
+        sm->no_current_since = now ? now : 1u;
+        return false;
+    }
+    if (now - sm->no_current_since >= NO_CURRENT_MS) {
+        enter_fault(sm, out, now, FAULT_SRC_PSU_LOST, (uint16_t)sm->elapsed_seconds,
+                    (uint16_t)(PSU_LOST_NO_OUTPUT | (req & 0x7FFFu)));
+        return true;
     }
     return false;
 }
@@ -713,6 +761,7 @@ static void run_monitoring(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outpu
         return;
     }
     if (check_over_current(sm, in, out)) return;
+    if (check_no_current(sm, in, out)) return;
 }
 
 // 依故障來源選出要送給車端的 0x508 故障位元。

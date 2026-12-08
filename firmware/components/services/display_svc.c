@@ -661,6 +661,11 @@ static void fault_src_text(uint8_t src, uint16_t ctx_a, uint16_t ctx_b, const ch
         *l1 = L("Car contactor open", ZH("車輛接觸器沒閉合"));
         *l2 = L("Vehicle-side issue", ZH("車輛端的問題")); break;
     case FAULT_SRC_PSU_LOST:
+        // ctx_b 0x8000 = 節點還連著、但電源沒有輸出（tes_sm.c check_no_current，2026-12-08）
+        if (ctx_b & 0x8000u) {
+            *l1 = L("PSU no output",      ZH("電源沒有輸出"));
+            *l2 = L("Check outlet / PSU", ZH("檢查插座與電源")); break;
+        }
         *l1 = L("PSU disconnected",   ZH("電源斷線"));
         *l2 = L("Check PSU power / link", ZH("檢查電源與連線")); break;
     case FAULT_SRC_BMS_FAULT:
@@ -711,6 +716,9 @@ static void fault_detail(const tes_snapshot_t *s, char *buf, size_t bufsz)
     case FAULT_SRC_PRECHARGE_TIMEOUT:
         snprintf(buf, bufsz, "CP %.1fV  st:0x%02X", a / 10.0f, (unsigned)b); break;
     case FAULT_SRC_PSU_LOST:
+        if (b & 0x8000u) {
+            snprintf(buf, bufsz, "0A for 10s, car %.1fA", (b & 0x7FFFu) / 10.0f); break;
+        }
         snprintf(buf, bufsz, "after %us of charging", (unsigned)a); break;
     case FAULT_SRC_BMS_FAULT: {
         // 0x500 byte0 的位元名稱（TES-0D-02-01 表 16）。多個同時成立時只顯示
