@@ -106,8 +106,14 @@ void task_scheduler(void *arg)
         }
 
         // Check NTP sync status.
-        if (s_sntp_started) {
-            s_ntp_synced = (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED);
+        // 對到一次就一直算已對時（2026-12-10，實車 log：ntp_synced 幾乎全程 false）。sntp_get_sync_status()
+        // 回報一次 COMPLETED 之後就把狀態重設成 RESET，下一輪又是 false —— 以前每小時（UPDATE_DELAY）只有
+        // 重新同步後的那一輪（約 30 秒）是 true：排程每小時才檢查一次時間，開始／停止最多晚將近 1 小時，
+        // local_time 也停在上次同步的那一分。時鐘對過之後由 RTC 繼續走，之後的同步只是校正
+        if (s_sntp_started && !s_ntp_synced &&
+            sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
+            s_ntp_synced = true;
+            ESP_LOGI(TAG, "NTP synced");
         }
 
         if (s_ntp_synced) {

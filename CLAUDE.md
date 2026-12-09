@@ -1213,6 +1213,12 @@ suspected beta bug) is absorbed by the existing 2 s grace. In FAULT: VP relay st
 ### Scheduled Charging — **[Beta] since v3.7.0**
 Marked Beta the same way as Auto (OLED `[Beta]Sched:` / `[Beta]定時充電:`, web badge on the 定時充電 card): no
 real-vehicle verification yet, and in-window start/stop with `EVT_BUTTON_START` has not been exercised on hardware.
+**`ntp_synced` fixed 2026-12-10:** it used to be `sntp_get_sync_status() == COMPLETED` every 30 s, but that call
+reports COMPLETED once and then resets the status, so the flag was true for one 30 s round per hourly re-sync.
+The scheduler only looks at the clock while the flag is true, so starts and stops ran up to ~1 h late, and
+`/status` `local_time` froze at the last sync. It now latches after the first sync. Everything else that asks
+"is the clock set?" (trace, history `start_epoch`, push timestamps, OLED completion time) uses
+`time(NULL) > 1600000000` and was never affected; the web completion time uses the browser clock.
 NVS keys: `sched_en`, `sched_start` (minutes from midnight 0-1439), `sched_stop_en`, `sched_stop`. NTP via `pool.ntp.org`, timezone CST-8. Task wakes every 30 s; uses edge-crossing detection on minute window to send `EVT_BUTTON_START`/`EVT_BUTTON_STOP` to `g_btn_event_queue`. Overnight windows (e.g. 23:00–06:00) supported. On first NTP sync: if already in window, fires START immediately. `/status` includes `ntp_synced` + `local_time` (populated by `scheduler_svc_get_time_info()`).
 
 ### Webhook / ntfy Push Notification
