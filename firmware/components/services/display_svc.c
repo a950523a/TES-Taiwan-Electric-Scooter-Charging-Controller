@@ -1474,8 +1474,9 @@ void display_svc_tick(void)
     uint32_t now = platform_tick_ms();
 
     // 這一輪的摘要：CHARGING 期間一直記，回到 IDLE 時快照裡的時長、電量已經歸零
+    // SOC 在 ENDING 也記（2026-12-10）：SOC 到目標的那一拍狀態機就進 ENDING，只記 CHARGING 會少 1%（充到 100 顯示 99）
+    if ((snap.state == TES_STATE_CHARGING || snap.state == TES_STATE_ENDING) && snap.soc != 0) s_done_soc = snap.soc;
     if (snap.state == TES_STATE_CHARGING) {
-        s_done_soc = snap.soc;
         s_done_el  = snap.elapsed_seconds;
         if (snap.energy_wh > 0.0f) s_done_wh = snap.energy_wh;
         s_done_dismissed = false;

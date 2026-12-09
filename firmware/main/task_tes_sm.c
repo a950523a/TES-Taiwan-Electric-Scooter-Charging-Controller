@@ -664,6 +664,9 @@ void task_tes_sm(void *arg)
             charger_event_t evt = { .type = EVT_TES_STATE_CHANGED,
                                     .timestamp_ms = inputs.tick_ms };
             evt.payload[0] = (uint8_t)curr;
+            // 這一拍的 SOC（2026-12-10）：快照是在上面清掉車端資料之前算的，回到 IDLE 這一拍仍是最後的 SOC。
+            // 訂閱者等收到事件再讀 g_snapshot 已經是下一拍、SOC 0 —— 充電完成通知因此一律「SOC 0%」
+            evt.payload[1] = snap.soc;
             event_bus_publish(&evt);
 
             // Trace session 結束：回到 IDLE 代表整個流程（含失敗的握手）已收尾。
