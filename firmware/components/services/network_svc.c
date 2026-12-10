@@ -142,6 +142,14 @@ bool network_svc_is_connected(void)
     return s_connected;
 }
 
+bool network_svc_get_rssi(int8_t *rssi)
+{
+    wifi_ap_record_t ap;
+    if (!s_connected || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+    *rssi = ap.rssi;
+    return true;
+}
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 static const char *state_name(tes_state_t s)

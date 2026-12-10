@@ -879,6 +879,14 @@ English screens are unchanged. The bench-test screen stays English.
 | IDLE | whole screen offset by 1 px, four positions, one per minute (`display_driver_set_offset()`) — burn-in | always |
 | Fault | never animated | — |
 
+**WiFi icon** (2026-12-10) — top right of the status and fault title bars, x 112–127, y 1–13
+(`draw_wifi()`). Connected to a router: three bars, RSSI ≥ −60 three, ≥ −70 two, else one
+(filled = lit, 1 px outline = unlit; RSSI read once a second via `network_svc_get_rssi()`).
+Not connected but hotspot on: "AP" (5x8 font, baseline 114,11). Neither: three empty outlines.
+MQTT remote connected: an extra 2×2 dot at (126,1). To make room the CHARGING battery icon moved
+to x 85–110 and the Chinese fault screen's fault code to x 86. Not on the completion screen,
+screensaver or menu.
+
 **Screensaver** — NVS `ss_min` (0 off, 5 default, 15, 30) and `ss_style` (0 turtle, 1 dark).
 Entered in IDLE (standby, completion or a fault left on screen) after `ss_min` minutes with no
 activity: button state, SM state, CP state, menu, pairing, bench test. Shows a two-line block

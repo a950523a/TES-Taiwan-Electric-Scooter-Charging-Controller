@@ -2,6 +2,7 @@
 #include <esp_err.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 // WiFi + HTTP server service.
 // When no SSID configured: opens "TES-Charger-<id>" AP at 192.168.4.1.
@@ -14,6 +15,8 @@ esp_err_t network_svc_init        (void);
 void      network_svc_start       (void);
 bool      network_svc_is_connected(void);
 bool      network_svc_is_ap_mode  (void);   // 熱點開著（可能同時連著 WiFi）
+// 連著路由器時填入目前的 RSSI（dBm）並回傳 true；沒連上回傳 false
+bool      network_svc_get_rssi    (int8_t *rssi);
 // task_network 每 100 ms 呼叫：掃描找記住的 WiFi、連不上時開熱點（2026-10-17）
 void      network_svc_wifi_tick   (void);
 void      network_svc_get_ip_str  (char *buf, size_t len);
