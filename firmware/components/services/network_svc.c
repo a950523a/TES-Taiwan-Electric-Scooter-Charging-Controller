@@ -96,6 +96,7 @@ static char              s_try_ssid[33];
 static char              s_sta_ssid[33];     // 目前連上的
 static bool              s_ap_secure;        // 目前這個熱點有沒有加密
 static bool              s_sta_enabled_boot;
+static volatile bool     s_sta_wanted;       // 有存 WiFi 且 STA 開著（network_svc_wifi_tick 每次更新）
 static bool              s_wifi_started;
 static uint32_t          s_wifi_gen_seen;
 static uint32_t          s_connect_start_ms;
@@ -140,6 +141,11 @@ void network_svc_get_ip_str(char *buf, size_t len)
 bool network_svc_is_connected(void)
 {
     return s_connected;
+}
+
+bool network_svc_is_searching(void)
+{
+    return s_sta_wanted && !s_connected;
 }
 
 bool network_svc_get_rssi(int8_t *rssi)
@@ -2671,6 +2677,7 @@ void network_svc_wifi_tick(void)
             wifi_try_connect(&wl, 0, 0);
     }
 
+    s_sta_wanted = s_sta_enabled_boot && wifi_list_count(&wl) > 0;
     wifi_plan_in_t in = {
         .now_ms     = now,
         .sta_wanted = s_sta_enabled_boot && wifi_list_count(&wl) > 0,

@@ -763,6 +763,7 @@ static bool fault_showing(const tes_snapshot_t *snap)
 
 // WiFi 圖示：狀態畫面與故障畫面標題列的右上角，範圍 x 112–127、y 1–13（標題列底線在 y 15）
 //   連著路由器：三格訊號柱（RSSI ≥ −60 三格、≥ −70 兩格、其他一格；實心＝有、空框＝沒有）
+//   有存 WiFi、還沒連上（掃描、連線、重試空檔都算，熱點同時開著也一樣）：轉圈
 //   沒連上但熱點開著：「AP」；都沒有：三格空框
 //   MQTT 遠端連線中：右上角再加 2×2 小點
 // RSSI 每秒問一次 WiFi 驅動就好（畫面 50 ms 重畫一次）
@@ -776,7 +777,17 @@ static void draw_wifi(uint32_t now)
         s_bars = network_svc_get_rssi(&rssi) ? (rssi >= -60 ? 3 : rssi >= -70 ? 2 : 1) : -1;
         s_rssi_at = now ? now : 1;
     }
-    if (s_bars < 0 && network_svc_is_ap_mode()) {
+    if (s_bars < 0 && network_svc_is_searching()) {
+        // 搜尋中：8 個 2×2 點繞中心（訊號柱範圍的中央）順時針走，亮目前這格和後面兩格。
+        // 每格 125 ms、一圈 1 秒；畫面本來就每 50 ms 重畫，不另外加快
+        static const int8_t px[8] = { 0, 3, 4, 3, 0, -3, -4, -3 };
+        static const int8_t py[8] = { -4, -3, 0, 3, 4, 3, 0, -3 };
+        uint32_t f = now / 125u;
+        for (uint32_t k = 0; k < 3; k++) {
+            int p = (int)((f + 8u - k) % 8u);
+            display_driver_draw_box(117 + px[p], 7 + py[p], 2, 2);
+        }
+    } else if (s_bars < 0 && network_svc_is_ap_mode()) {
         display_driver_font_small();
         display_driver_draw_str(114, 11, "AP");
     } else {

@@ -882,7 +882,12 @@ English screens are unchanged. The bench-test screen stays English.
 **WiFi icon** (2026-12-10) — top right of the status and fault title bars, x 112–127, y 1–13
 (`draw_wifi()`). Connected to a router: three bars, RSSI ≥ −60 three, ≥ −70 two, else one
 (filled = lit, 1 px outline = unlit; RSSI read once a second via `network_svc_get_rssi()`).
-Not connected but hotspot on: "AP" (5x8 font, baseline 114,11). Neither: three empty outlines.
+Saved network, STA enabled, not connected yet (`network_svc_is_searching()` — includes the gaps
+between retries, and also while the hotspot is up): a spinner — eight 2×2 dots around (117,7) at
+offsets (0,−4)(3,−3)(4,0)(3,3)(0,4)(−3,3)(−4,0)(−3,−3), frame f lights p(f), p(f−1), p(f−2),
+clockwise, 125 ms per frame (one turn per second; the screen already redraws every 50 ms).
+Not connected, not searching, hotspot on: "AP" (5x8 font, baseline 114,11). Neither: three empty
+outlines. Priority: bars > spinner > AP > outlines.
 MQTT remote connected: an extra 2×2 dot at (126,1). To make room the CHARGING battery icon moved
 to x 85–110 and the Chinese fault screen's fault code to x 86. Not on the completion screen,
 screensaver or menu.
