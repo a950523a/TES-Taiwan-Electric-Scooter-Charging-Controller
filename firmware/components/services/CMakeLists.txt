@@ -20,6 +20,7 @@ idf_component_register(
         "restart_svc.c"
         "wifi_list.c"
         "wifi_plan.c"
+        "vehicle_ext.c"
     INCLUDE_DIRS
         "include"
     EMBED_TXTFILES

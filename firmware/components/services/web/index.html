@@ -663,6 +663,17 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       <div class="row"><span class="lbl">本次最大充電電流</span><span id="c5f0-ma" class="val">--</span></div>
       <div class="row"><span class="lbl">車輛製造商編號</span><span id="c5f0-mk" class="val">--</span></div>
 
+    <!-- 規範沒定義的內容（車輛辨識用） -->
+    <div class="can-hdr"><span class="can-tag can-rx">← RX</span><span class="can-name">標準以外（車輛辨識）</span></div>
+    <div class="row"><span class="lbl">特徵碼</span><span id="cx-sig" class="val" style="font-family:monospace;font-size:.8em;text-align:right">--</span></div>
+    <div class="row"><span class="lbl">車輛標識 (0x580/581)</span><span id="cx-vid" class="val" style="word-break:break-all;text-align:right">--</span></div>
+    <div class="row"><span class="lbl">協議標識 (0x582/583)</span><span id="cx-pid" class="val" style="word-break:break-all;text-align:right">--</span></div>
+    <div class="row"><span class="lbl">0x500 預備位元</span><span id="cx-500" class="val">--</span></div>
+    <div class="row"><span class="lbl">0x501 備用 (byte 6-7)</span><span id="cx-501" class="val">--</span></div>
+    <div class="row"><span class="lbl">0x5F0 預備／備用</span><span id="cx-5f0" class="val">--</span></div>
+    <div style="font-size:.78em;color:#555;margin:6px 0 2px">原始訊框（最近一次連線，黃色＝有變動的位元組）</div>
+    <div id="cx-raw" style="font-family:monospace;font-size:.8em;line-height:1.7">--</div>
+
     <!-- 0x508 -->
     <div class="can-hdr"><span class="can-tag can-tx">TX →</span><span class="can-id">0x508</span><span class="can-name">充電樁狀態</span><span id="live-508" class="can-live">--</span></div>
     <div class="row"><span class="lbl">故障旗標</span><span id="c508-fault" class="val">--</span></div>
@@ -1193,6 +1204,22 @@ function updateCan(c){
   document.getElementById('c5f0-b1').innerHTML=flagDot(f0&0x02,'熔接異常','正常');
   document.getElementById('c5f0-ma').textContent=(c.v5f0_max_current||0).toFixed(1)+' A';
   document.getElementById('c5f0-mk').textContent=c.v5f0_maker||0;
+  // 標準以外：vid_text 是車子送來的字串，一律用 textContent，不進 innerHTML
+  const x=c.ext;
+  if(x){
+    const fr=x.frames||[], got=fr.length>0;
+    const ident=(hex,txt)=>hex?((txt?txt+' · ':'')+hex):(got?'車輛沒有送':'--');
+    const set=(id,t)=>{document.getElementById(id).textContent=t;};
+    set('cx-sig',got?x.sig:'--');
+    set('cx-vid',ident(x.vid,x.vid_text));
+    set('cx-pid',ident(x.pid,x.pid_text));
+    set('cx-500',got?`${fhex(x.r500_fault)} / ${fhex(x.r500_status)}`:'--');
+    set('cx-501',got?x.s501:'--');
+    set('cx-5f0',got?`${fhex(x.r5f0_flags)} / ${fhex(x.s5f0_1)} / ${x.s5f0_67}`:'--');
+    document.getElementById('cx-raw').innerHTML=got?fr.map(f=>{
+      const b=(f.d.match(/../g)||[]).map((h,i)=>(f.chg>>i&1)?`<span style="color:#db4">${h}</span>`:h).join(' ');
+      return `<div>${f.id}&nbsp; ${b} <span style="color:#555">×${f.n}</span></div>`;}).join(''):'--';
+  }
   // 0x508
   const s8=c.c508_status||0;
     // 我們送給車端的故障旗標，同樣列出是哪幾項而不是只給 hex

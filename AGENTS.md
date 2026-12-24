@@ -470,6 +470,18 @@ opposite polarity (1 = stopped). Labels fixed; the transmitted values are unchan
 | 0x509 | Charger -> Vehicle | Actual output voltage/current, remaining time |
 | 0x5F8 | Charger -> Vehicle | Emergency stop |
 
+**Outside the standard — `services/vehicle_ext.c` (2026-12-25, for vehicle identification).** TES-0D-02-01 table 15/16
+leaves these undefined and the firmware used to drop them: IDs 0x580/0x581 (vehicle identifier, low/high 8 bytes) and
+0x582/0x583 (protocol identifier), both only marked 保留 with no content format; reserved bits in 0x500 / 0x5F0; spare bytes in 0x501 / 0x5F0;
+any other ID. `task_tes_sm` passes every received frame to `vehicle_ext_note()` before its own decoding. **Display and
+identification only — never feed it into the state machine**, and unknown IDs still do not count for the vehicle-CAN watchdog.
+Exposed as `/status` → `can.ext` (web CAN panel, App CAN page) and as `EXT` / `SIG` lines in the trace log (`/tracelog`).
+It holds the last connection and is cleared when the next session starts.
+`sig` lists what should be constant for one vehicle (maker, sequence number, max voltage, 5F0 max current, reserved/spare
+bytes, extra IDs); a byte that changed during the session prints as `--`. **No vehicle has been recorded yet**, so there is no matching
+table: record `SIG` per vehicle first. The byte order of the 16-byte identifiers (0x580 first) is an assumption.
+Extended (29-bit) IDs are not told apart from standard ones by `can_driver`. Host test: `firmware/test/test_vehicle_ext.c`.
+
 **V2 Hardware GPIO (for reference):** buttons (39-42), LEDs (5-7), relays (9-11), CAN (17/18), I2C SDA/SCL (16/15), PSU UART (43/44). ADS1115 at 0x48. CP divider: 150 Ω / 51 Ω.
 
 ---

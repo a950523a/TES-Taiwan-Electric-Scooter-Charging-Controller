@@ -11,6 +11,7 @@
 #include "services/config_svc.h"
 #include "services/event_bus.h"
 #include "services/trace_svc.h"
+#include "services/vehicle_ext.h"
 #include "services/log_svc.h"
 #include "services/auto_volt.h"
 #include "services/ota_svc.h"
@@ -20,6 +21,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -231,10 +233,32 @@ static void trace_sample_now(const tes_snapshot_t *snap, const tes_sm_inputs_t *
     s_trace_last_sample = in->tick_ms;
 }
 
+// 規範沒定義的內容（保留 ID、預備／備用位元）：只記錄給車輛辨識用，不進狀態機
+static void note_vehicle_ext(const can_frame_t *f, uint32_t now_ms)
+{
+    vehicle_ext_event_t e = vehicle_ext_note(f->id, f->data, f->dlc, now_ms);
+    if (e == VEHICLE_EXT_NONE || s_trace_session == 0) return;
+    const uint8_t *d = f->data;     // can_frame_t 收進來時沒填滿的 byte 不一定是 0，只印 dlc 個
+    char hex[8 * 3 + 1] = "";
+    for (int i = 0; i < f->dlc && i < 8; i++) snprintf(hex + i * 3, 4, "%02X ", d[i]);
+    trace_svc_logf(s_trace_session, "EXT 0x%03lX %s[%u] %s", (unsigned long)f->id,
+                   e == VEHICLE_EXT_NEW ? "new " : "", (unsigned)f->dlc, hex);
+}
+
+static void log_vehicle_signature(void)
+{
+    static vehicle_ext_t t;         // 只有這個 task 用；放 stack 太大
+    char sig[VEHICLE_EXT_SIG_LEN];
+    vehicle_ext_get(&t);
+    vehicle_ext_signature(&t, sig, sizeof sig);
+    trace_svc_logf(s_trace_session, "SIG %s", sig);
+}
+
 static void drain_can_rx_queue(tes_sm_inputs_t *in, uint32_t now_ms)
 {
     can_frame_t frame;
     while (xQueueReceive(g_can_rx_queue, &frame, 0) == pdTRUE) {
+        note_vehicle_ext(&frame, now_ms);
         switch (frame.id) {
         case 0x500:
             tes_codec_decode_vehicle_status(frame.data, frame.dlc, &in->vehicle_status);
@@ -584,6 +608,7 @@ void task_tes_sm(void *arg)
             if (curr == TES_STATE_PARAM_EXCHANGE && prev == TES_STATE_IDLE) {
                 memset(&inputs.vehicle_status, 0, sizeof(inputs.vehicle_status));
                 memset(&inputs.vehicle_params, 0, sizeof(inputs.vehicle_params));
+                vehicle_ext_session_start();
                 s_veh_rx_seen = false;   // CAN 看門狗從這一輪的第一幀起算
 
                 // Trace session 從 PARAM_EXCHANGE 起算（不是 CHARGING）——
@@ -672,6 +697,7 @@ void task_tes_sm(void *arg)
             // Trace session 結束：回到 IDLE 代表整個流程（含失敗的握手）已收尾。
             // 必須放在 EVT_SESSION_COMPLETE 發佈之後，那裡還要用 s_trace_session。
             if (curr == TES_STATE_IDLE && s_trace_session != 0) {
+                log_vehicle_signature();     // 「EXT」「SIG」兩種 Log 行是車輛辨識的原始資料
                 trace_svc_session_end(s_trace_session);
                 s_trace_session = 0;
             }

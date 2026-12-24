@@ -29,6 +29,7 @@
 #include "services/push_svc.h"
 #include "services/log_svc.h"
 #include "services/trace_svc.h"
+#include "services/vehicle_ext.h"
 #include "services/scheduler_svc.h"
 #include "services/hwtest_svc.h"
 #include "services/factory_svc.h"
@@ -275,6 +276,52 @@ static const httpd_uri_t s_uri_get_control = {
 
 // ── GET /status ───────────────────────────────────────────────────────────────
 
+static void add_hex(cJSON *o, const char *key, const uint8_t *d, int n)
+{
+    char s[16 * 2 + 1] = "";
+    for (int i = 0; i < n && i < 16; i++) snprintf(s + i * 2, 3, "%02X", d[i]);
+    cJSON_AddStringToObject(o, key, s);
+}
+
+// can.ext：TES-0D-02-01 沒定義的內容，做車輛辨識用（見 vehicle_ext.h）。
+// 留的是最近一次連線，拔槍後還在，下次開始充電才清掉
+static void vehicle_ext_json(cJSON *can)
+{
+    vehicle_ext_t *t = malloc(sizeof *t);
+    if (!t) return;
+    vehicle_ext_get(t);
+    vehicle_ext_decoded_t d;
+    vehicle_ext_decode(t, &d);
+    char sig[VEHICLE_EXT_SIG_LEN];
+    vehicle_ext_signature(t, sig, sizeof sig);
+
+    cJSON *o = cJSON_AddObjectToObject(can, "ext");
+    cJSON_AddStringToObject(o, "sig", sig);
+    if (d.has_vid) { add_hex(o, "vid", d.vid, 16); cJSON_AddStringToObject(o, "vid_text", d.vid_text); }
+    if (d.has_pid) { add_hex(o, "pid", d.pid, 16); cJSON_AddStringToObject(o, "pid_text", d.pid_text); }
+    cJSON_AddNumberToObject(o, "r500_fault",  d.r500_fault);
+    cJSON_AddNumberToObject(o, "r500_status", d.r500_status);
+    add_hex(o, "s501", d.s501, 2);
+    cJSON_AddNumberToObject(o, "r5f0_flags",  d.r5f0_flags);
+    cJSON_AddNumberToObject(o, "s5f0_1",      d.s5f0_1);
+    add_hex(o, "s5f0_67", d.s5f0_67, 2);
+    cJSON_AddNumberToObject(o, "dropped", t->dropped);
+    // 原始訊框（含三個標準 ID）：chg 的 bit n = byte n 在這次連線中變過
+    cJSON *a = cJSON_AddArrayToObject(o, "frames");
+    for (int i = 0; i < t->n; i++) {
+        if (!t->f[i].count) continue;
+        cJSON *f = cJSON_CreateObject();
+        char id[12];
+        snprintf(id, sizeof id, "0x%03lX", (unsigned long)t->f[i].id);
+        cJSON_AddStringToObject(f, "id", id);
+        add_hex(f, "d", t->f[i].data, t->f[i].dlc);
+        cJSON_AddNumberToObject(f, "chg", t->f[i].changed);
+        cJSON_AddNumberToObject(f, "n", t->f[i].count);
+        cJSON_AddItemToArray(a, f);
+    }
+    free(t);
+}
+
 static esp_err_t handle_get_status(httpd_req_t *req)
 {
     tes_snapshot_t snap;
@@ -456,6 +503,8 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     cJSON_AddNumberToObject(can, "bus_arb_lost",  snap.can.bus_arb_lost);
     cJSON_AddNumberToObject(can, "bus_err_count", snap.can.bus_err_count);
     cJSON_AddNumberToObject(can, "bus_rx_missed", snap.can.bus_rx_missed);
+
+    vehicle_ext_json(can);
 
     // NTP / 定時充電時間
     bool ntp_synced;
