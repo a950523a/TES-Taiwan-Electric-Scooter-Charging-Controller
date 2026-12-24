@@ -260,6 +260,7 @@ display_svc   --[g_menu_open volatile bool]----> task_hal_poll    (gates button 
 | `task_network` | 3 | 12 KB | 100 ms | WiFi + HTTP server |
 | `task_notify` | 2 | 6 KB | event | push notification via webhook (v3.1.0) and to the mobile app (Expo) |
 | `task_mqtt` | 2 | 8 KB | event + 10/30 s | MQTT publish status + subscribe cmd (v3.2.0) |
+| `task_esphome` | 2 | 6 KB | 250 ms / socket | Home Assistant switch (ESPHome native API); idles on a 500 ms delay while the setting is off |
 | `task_scheduler` | 2 | 4 KB | 30 s | NTP sync (pool.ntp.org, UTC+8) + charging window edge detection → g_btn_event_queue (v3.4.0) |
 | `task_monitor` | 1 | 4 KB | 10 s | heap + stack watermark logging |
 | `task_log` | 1 | 4 KB | event | charge session history to NVS (v3.1.0); was 3 KB until 2026-10-08 (896 B left mid-charge on hardware) |
@@ -1115,6 +1116,7 @@ Config namespace `"tes_cfg"`. See `config_svc.c` for the full list; keys explici
 | `auto_s` | bool | false | Beta auto-start |
 | `psu_trans` | uint32 | 0 | PSU transport: 0=UART, 1=ESP-NOW |
 | `mqtt_cmd` | bool | **true** | 允許透過 MQTT 遠端啟停。false = 只發佈狀態、不訂閱 cmd。預設 true 是相容考量，見 Security 一節 |
+| `esphome_en` | bool | false | Home Assistant 開關（ESPHome native API，TCP 6053）。沒有認證，所以預設關 |
 | `psu_mac` | blob[6] | — | ESP-NOW peer MAC (PSU 的 MAC 地址，配對後寫入）|
 | `psu_ltk` | blob[32] | — | ESP-NOW 配對的長期金鑰。**秘密**：不進 `charger_config_t`（那個結構會被 `GET /config` 整包送出），只經 `config_svc_get_psu_ltk()` 讀。有 `psu_mac` 沒有 `psu_ltk` = 舊版配對，需重新配對 |
 | `sta_en` | bool | **true** | false = 固定 AP 模式但保留 SSID／密碼。預設必須為 true，否則 OTA 上來的舊機器會全部掉進 AP 模式 |
@@ -1514,6 +1516,24 @@ are filled. Context: HiveMQ Cloud stopped accepting new free Serverless clusters
 
 ---
 
+### Home Assistant — ESPHome native API (2026-12-25, Beta)
+
+The firmware is not built with ESPHome; it **speaks ESPHome's native API** (plaintext, TCP 6053), so Home
+Assistant's ESPHome integration adopts it as a device with one switch, **充電**: on in PARAM_EXCHANGE /
+PRE_CHARGE / CHARGING, off otherwise. Google Home / Apple Home only see it through Home Assistant.
+
+- `services/esphome_api.c` — protocol, pure C, bytes in / bytes out. Host test:
+  `firmware/test/test_esphome_api.c` (command line in its first line; includes 200k random inputs).
+- `services/esphome_svc.c` — task `esphome`: listener, ≤ 3 clients, `select()` every 250 ms, drops a client
+  after 90 s of silence. Reads the setting itself, so the toggle works without a restart.
+- Turning the switch on = `EVT_BUTTON_START`, only from IDLE and not during an OTA; off = `EVT_BUTTON_STOP`, only
+  while a session is running. Anything else is ignored and the real state is sent back, so the switch in HA
+  flips back. It never clears a fault.
+- mDNS `_esphomelib._tcp`; **TXT `mac` is required** or HA refuses the discovery. `object_id` `charging`, the key
+  and the MAC identify the entity in HA: do not change them.
+- Adding a sensor later = one ListEntities message + one state message in `esphome_api.c`.
+- `CONFIG_LWIP_MAX_SOCKETS` went 10 → 16 for this (httpd uses `max_open_sockets` 7 + 3).
+
 ## Mobile App
 
 **The app itself is developed in a separate, non-public repo** (Expo / React Native, Android and iOS).
@@ -1720,6 +1740,10 @@ subscription — status keeps publishing, but no path exists to command the char
 > consequence is that the existing exposure is not fixed automatically; users must turn
 > it off or move to an authenticated broker. Worth revisiting.
 
+**Home Assistant (`esphome_enabled`, NVS `esphome_en`)** opens TCP 6053 without a password: anyone on
+the LAN can start and stop charging through it — the same exposure as `POST /start` from a script.
+Off by default; while off nothing listens and nothing is advertised.
+
 ### Known gaps — not fixed
 
 | Gap | Exposure | Consequence |
@@ -1891,8 +1915,8 @@ the 中/EN button sits in each page's `#lang-sw`/`.lang-sw` slot (fixed top-righ
 none) and reloads the page (translation is one-way). Dates use `I18N.locale`.
 
 Loaded by `/control`, `/`, `/hw`, and by `docs/monitor.html` (the Pages workflow copies
-`i18n.js` next to it). ~52 KB; served with `Cache-Control: no-cache` + ETag of the firmware
-image hash, so after the first load it costs a 304 until the next OTA.
+`i18n.js` next to it, dictionary included). The firmware serves it split in two by `web/pack.py`, so the
+dictionary literal must stay `  var EN = {` … `  };` on their own lines — the build stops if it is not.
 
 Gotcha fixed while writing it: never re-set an attribute or text node to the same value inside
 the observer — that fires the observer again and hangs the page.
@@ -1900,6 +1924,14 @@ the observer — that fires the observer again and hangs the page.
 To find what is still untranslated: open the page in English (`localStorage.tes_lang='en'`) and
 walk `document.body` text nodes for CJK characters; the device name and the 中文 label are the
 only expected hits.
+
+### Status polling and button feedback (2026-12-25)
+
+`/control` schedules the next `/status` only after the previous one returned (`pollLoop`): `setInterval` piled requests
+up on a slow link and filled httpd's single worker. Every second normally, every 250 ms for 5 s after START/STOP,
+not at all while the tab is hidden, and at once when it comes back. One failed poll shows 重新連線中…, two show 離線.
+START/STOP show 啟動中…/停止中… until the state changes. **START is sent once; STOP is retried up to 4 times**, and a
+failure is shown under the buttons — it used to be swallowed silently. Status and settings load first, history after.
 
 ### Settings UI convention (v3.5.x) — don't undo this by accident
 
@@ -2016,8 +2048,14 @@ a few minutes on the page.
 
 `/` serves **`web/devices.html`** — a list of every TES controller on the LAN; the control
 UI moved to **`/control`**. `GET /devices` does the discovery **on the device** via
-`mdns_query_ptr("_http","_tcp", 2000ms, 20)`, because browsers have no mDNS-browse API and
+an mDNS PTR query (`_http._tcp`, 2 s), because browsers have no mDNS-browse API and
 subnet-scanning from JS is slow and often blocked.
+
+**The query runs in the background** (`devices_tick()`, task_network; 2026-12-25) and its result is kept: after
+WiFi comes up, every 10 min, and when someone asks. It used to run inside the handler and block httpd's only
+worker — every other request waited 2 s. `GET /devices?fast=1` returns what is known at once with `known` / `scanning`
+(the page asks again while `scanning`); without `fast` it answers at once if the result is < 60 s old, else
+waits for the search as before (App, older pages).
 
 **Only one controller found → straight to `/control`** (2026-10-06): on the page's first,
 automatic scan, if the list holds just this unit, `location.replace('/control')` — a list of
@@ -2035,7 +2073,7 @@ shows 離線 without affecting the others.
 |--------|------|-------------|
 | GET | `/` | Device list page (mDNS discovery) |
 | GET | `/control` | Embedded control web UI |
-| GET | `/devices` | JSON list of TES controllers found on the LAN |
+| GET | `/devices` | JSON list of TES controllers found on the LAN; `?fast=1` never waits |
 | GET | `/status` | JSON snapshot: state, voltage, current, soc, target_soc, stop_mode, stop_voltage, timer, fault, fault_source, stop_reason, wifi, ip, ntp_synced, local_time, power_w, energy_wh, ah, device_id, device_name, display_name, hostname, ap_ssid, firmware_version, hw_rev, hw_known, hw_id_level, hw_id_v |
 | GET | `/config` | JSON config: all `charger_config_t` fields |
 | POST | `/config` | Partial update (any subset); `wifi_add` / `wifi_remove` / `ap_pass` apply live, `sta_enabled` needs a reboot (see WiFi modes). Also `psu_eff` (50–100) and `kwh_price` (0–20) for the monthly chart, stored by `log_svc`, and the OLED settings `oled_lang` / `oled_anim` / `ss_min` / `ss_style` |
@@ -2047,7 +2085,7 @@ shows 離線 without affecting the others.
 | GET | `/energy` | Monthly energy `{"months":[{"ym","wh","est_wh","sessions","est_sessions","ah","ah_sessions"}],"undated","psu_eff","kwh_price"}`, oldest first, ≤ 36 months |
 | GET | `/trace` | Charge-curve samples for a session + session list (chunked) |
 | GET | `/tracelog` | Timestamped value-change log for a session (chunked) |
-| GET | `/i18n.js` | Chinese → English dictionary + language switch for the web pages (ETag = firmware hash, 304 until an OTA) |
+| GET | `/i18n.js`, `/i18n-en.js` | Language switch for the web pages, and the Chinese → English dictionary (English mode only) |
 | GET | `/manifest.json` | PWA manifest |
 | GET | `/sw.js` | Service Worker |
 | GET | `/icon.svg` | App icon |
@@ -2064,10 +2102,14 @@ shows 離線 without affecting the others.
 | POST | `/hw/test` | Bench test mode: `{"cmd":"start"/"set"/"keepalive"/"stop","owner":n,"mask":n}` |
 
 **CMake notes for embedded web UI:**
-- HTML embedded via `EMBED_TXTFILES "web/index.html"`; symbol `_binary_index_html_start` / `_binary_index_html_end`
+- **`web/pack.py` runs at build time** (custom command in `components/services/CMakeLists.txt`): gzips every web file
+  into `web_assets.c` (`web_index`, `web_devices`, … declared in `web_assets.h`), strips full-line `//` comments and
+  indentation, and splits i18n's dictionary into `/i18n-en.js`, which only English mode loads. Pages are
+  `no-cache` + ETag of their content (304 when unchanged); i18n files carry `?v=<hash>` and are cached for good.
+  `/control` + i18n went from 200 KB to ≈ 40 KB. A new web file needs a line in `files`, one in `web_assets.h`, and one in
+  the CMake `DEPENDS`. Fetching with curl needs `--compressed`.
 - mDNS: managed component `espressif/mdns` in `idf_component.yml`; CMakeLists REQUIRES entry `espressif__mdns` (double underscore)
-- `max_uri_handlers = 32`; currently 30 handlers registered
-- `web/devices.html` is a second `EMBED_TXTFILES` entry → `_binary_devices_html_start/_end`
+- `max_uri_handlers = 36`; 33 handlers registered
 - `sw.js` cache bumped to `tes-v3`; app shell is now `/` **and** `/control`
 - `drivers` component REQUIRES `esp_wifi` (for ESP-NOW in `psu_driver.c`)
 
