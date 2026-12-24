@@ -41,6 +41,8 @@ typedef struct {
     // false = 只發佈狀態，不訂閱 {prefix}/cmd。關掉遠端啟停，等於把「任何能對
     // 這個 broker 發佈的人都能操作充電器」這條路封死。預設 true（相容既有使用者）
     bool        mqtt_cmd_enabled;
+    // Home Assistant（ESPHome native API，TCP 6053）。沒有認證，同一個區網都能開關，所以預設 false
+    bool        esphome_enabled;
     bool        sched_enabled;        // 定時充電 master switch
     uint16_t    sched_start_min;      // 開始時間，分鐘數 from midnight 0-1439
     bool        sched_stop_en;        // 自動結束開關
@@ -95,6 +97,7 @@ esp_err_t config_svc_set_stop_energy   (uint16_t wh);   // STOP_ENERGY_MIN_WH–
 esp_err_t config_svc_set_notify_url    (const char *url);
 esp_err_t config_svc_set_mqtt          (const char *broker_url, const char *topic_prefix);
 esp_err_t config_svc_set_mqtt_cmd      (bool enabled);   // false = 只發佈狀態，不訂閱 cmd
+esp_err_t config_svc_set_esphome       (bool enabled);
 esp_err_t config_svc_set_scheduler     (bool enabled, uint16_t start_min, bool stop_en, uint16_t stop_min);
 esp_err_t config_svc_set_auto_start    (bool enabled);
 esp_err_t config_svc_set_psu           (uint8_t transport, const uint8_t *peer_mac_6, bool paired);

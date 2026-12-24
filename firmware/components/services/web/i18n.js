@@ -158,6 +158,13 @@
     'https://ntfy.sh/your-topic 或任意 Webhook URL': 'https://ntfy.sh/your-topic or any webhook URL',
     '📡 MQTT 遠端監控': '📡 MQTT remote monitoring', 'Broker URL（空白 = 停用）': 'Broker URL (empty = disabled)',
     'mqtts://帳號:密碼@xxxx.emqxsl.com:8883': 'mqtts://user:pass@xxxx.emqxsl.com:8883',
+    '🏠 智慧家庭（Home Assistant）': '🏠 Smart home (Home Assistant)', '加入 Home Assistant（ESPHome）': 'Add to Home Assistant (ESPHome)',
+    '打開後，Home Assistant 會自動發現這台充電樁，加入後是一個「充電」開關：充電中是開，待機是關，也能從那裡開始和停止充電。':
+      'When on, Home Assistant discovers this charger by itself. It appears as one switch: on while charging, off when idle; it can also start and stop charging.',
+    '沒有自動出現時：設定 → 裝置與服務 → 新增整合 → ESPHome，主機填這台的 IP 位址，連接埠 6053，加密金鑰留空。':
+      'If it does not show up: Settings → Devices & services → Add integration → ESPHome, enter this charger\'s IP address, port 6053, and leave the encryption key empty.',
+    '開啟後，同一個 WiFi 裡的 Home Assistant 可以開始和停止充電，不需要密碼。': 'When on, Home Assistant on the same WiFi can start and stop charging without a password.',
+    'Home Assistant 的自動化也會真的啟動充電，離家前請確認充電槍和車輛的狀況。': 'Home Assistant automations will really start charging: check the plug and the vehicle before you leave.',
     '允許透過 MQTT 遠端啟停充電': 'Allow remote start/stop over MQTT', '⚠️ 開啟後，': '⚠️ When on, ',
     '任何能對這個 broker 發佈訊息的人': 'anyone who can publish to this broker',
     '都能啟動或停止你的充電器。': ' can start or stop your charger.', '在': 'On ', '免帳號的公開 broker': 'a public broker without accounts',

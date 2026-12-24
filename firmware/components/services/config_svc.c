@@ -28,6 +28,7 @@ static const char *TAG = "config_svc";
 #define NVS_KEY_MQTT_URL      "mqtt_url"
 #define NVS_KEY_MQTT_TOPIC    "mqtt_topic"
 #define NVS_KEY_MQTT_CMD      "mqtt_cmd"
+#define NVS_KEY_ESPHOME       "esphome_en"
 #define NVS_KEY_SCHED_EN      "sched_en"
 #define NVS_KEY_SCHED_START   "sched_start"
 #define NVS_KEY_SCHED_STOP_EN "sched_stop_en"
@@ -172,6 +173,8 @@ esp_err_t config_svc_init(void)
     bool mqtt_cmd;
     s_cfg.mqtt_cmd_enabled = (hal_nvs_get_bool(NVS_NS, NVS_KEY_MQTT_CMD, &mqtt_cmd) == ESP_OK)
                              ? mqtt_cmd : true;
+    bool esphome;
+    s_cfg.esphome_enabled = hal_nvs_get_bool(NVS_NS, NVS_KEY_ESPHOME, &esphome) == ESP_OK && esphome;
 
     {
         bool b;
@@ -392,6 +395,14 @@ esp_err_t config_svc_set_mqtt_cmd(bool enabled)
     s_cfg.mqtt_cmd_enabled = enabled;
     CFG_WRITE_END();
     return hal_nvs_set_bool(NVS_NS, NVS_KEY_MQTT_CMD, enabled);
+}
+
+esp_err_t config_svc_set_esphome(bool enabled)
+{
+    CFG_WRITE_BEGIN();
+    s_cfg.esphome_enabled = enabled;
+    CFG_WRITE_END();
+    return hal_nvs_set_bool(NVS_NS, NVS_KEY_ESPHOME, enabled);
 }
 
 esp_err_t config_svc_set_mqtt(const char *broker_url, const char *topic_prefix)

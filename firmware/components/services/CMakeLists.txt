@@ -21,6 +21,8 @@ idf_component_register(
         "wifi_list.c"
         "wifi_plan.c"
         "vehicle_ext.c"
+        "esphome_api.c"
+        "esphome_svc.c"
     INCLUDE_DIRS
         "include"
     EMBED_TXTFILES

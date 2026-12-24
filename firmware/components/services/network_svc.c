@@ -118,6 +118,9 @@ static void friendly_name(const charger_config_t *cfg, char *out, size_t len)
     else                     snprintf(out, len, "TES Charger %s", cfg->device_id);
 }
 
+void network_svc_get_friendly_name(char *buf, size_t len) { friendly_name(config_svc_get(), buf, len); }
+bool network_svc_mdns_ready(void) { return s_mdns_ok; }
+
 void network_svc_get_hostname(char *buf, size_t len)
 {
     if (!buf || len == 0) return;
@@ -605,6 +608,7 @@ static esp_err_t handle_get_config(httpd_req_t *req)
     cJSON_AddStringToObject(root, "mqtt_broker_url",   cfg->mqtt_broker_url);
     cJSON_AddStringToObject(root, "mqtt_topic_prefix", cfg->mqtt_topic_prefix);
     cJSON_AddBoolToObject  (root, "mqtt_cmd_enabled",  cfg->mqtt_cmd_enabled);
+    cJSON_AddBoolToObject  (root, "esphome_enabled",   cfg->esphome_enabled);
     cJSON_AddBoolToObject  (root, "sched_enabled",   cfg->sched_enabled);
     cJSON_AddNumberToObject(root, "sched_start_min", cfg->sched_start_min);
     cJSON_AddBoolToObject  (root, "sched_stop_en",   cfg->sched_stop_en);
@@ -863,6 +867,9 @@ static esp_err_t handle_post_config(httpd_req_t *req)
             mqtt_changed = true;   // 需要重連 broker 才會生效（重新訂閱／取消訂閱）
         }
     }
+    item = cJSON_GetObjectItem(root, "esphome_enabled");   // 立即生效（esphome_svc 自己看設定）
+    if (cJSON_IsBool(item) && cJSON_IsTrue(item) != cur->esphome_enabled)
+        config_svc_set_esphome(cJSON_IsTrue(item));
     item = cJSON_GetObjectItem(root, "mqtt_broker_url");
     if (cJSON_IsString(item) && item->valuestring) {
         strncpy(new_mqtt_broker_url, item->valuestring, sizeof(new_mqtt_broker_url) - 1);

@@ -25,3 +25,6 @@ void      network_svc_get_ip_str  (char *buf, size_t len);
 
 // 本機唯一的 mDNS 主機名（不含 .local），例如 "tes-a1b2c3"
 void      network_svc_get_hostname(char *buf, size_t len);
+// 顯示名稱：使用者取的名字，沒取就是 "TES Charger <id>"
+void      network_svc_get_friendly_name(char *buf, size_t len);
+bool      network_svc_mdns_ready  (void);   // mDNS 已啟動，可以加自己的服務

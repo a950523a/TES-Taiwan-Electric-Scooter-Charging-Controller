@@ -464,6 +464,17 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       MQTT 設定變更後需重啟生效
     </div>
   </div>
+  <div id="ha-box" style="display:none;border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
+    <label class="lbl2" style="margin-bottom:8px;display:block">🏠 智慧家庭（Home Assistant） <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
+    <div class="chk-row">
+      <input type="checkbox" id="esphome-en">
+      <span>加入 Home Assistant（ESPHome）</span>
+    </div>
+    <div style="font-size:.78em;color:#555;margin-top:8px;line-height:1.7">
+      打開後，Home Assistant 會自動發現這台充電樁，加入後是一個「充電」開關：充電中是開，待機是關，也能從那裡開始和停止充電。<br>
+      沒有自動出現時：設定 → 裝置與服務 → 新增整合 → ESPHome，主機填這台的 IP 位址，連接埠 6053，加密金鑰留空。
+    </div>
+  </div>
   <div style="border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
     <label class="lbl2" style="margin-bottom:8px;display:block">⏰ 定時充電 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
     <div class="chk-row">
@@ -1337,6 +1348,8 @@ async function loadCfg(){
     document.getElementById('mqtt-topic').value=d.mqtt_topic_prefix||('tes/'+(d.device_id||'charger'));
     // 舊韌體沒有這個欄位，undefined 視為開啟（與韌體端預設一致）
     document.getElementById('mqtt-cmd').checked=(d.mqtt_cmd_enabled!==false);
+    document.getElementById('ha-box').style.display='esphome_enabled' in d?'':'none';
+    document.getElementById('esphome-en').checked=!!d.esphome_enabled;
     updateMqttCmdUI();
     const nu=d.notify_url||'';
     if(!nu){document.getElementById('nm-off').checked=true;}
@@ -1379,7 +1392,7 @@ async function loadCfg(){
 // 這個切分是可學習的（iOS 設定同一套），不是隨機的混合行為。
 const TOGGLE_KEY={
   cav:'auto_voltage', csta:'sta_enabled', cb:'beacon',
-  'mqtt-cmd':'mqtt_cmd_enabled',
+  'mqtt-cmd':'mqtt_cmd_enabled', 'esphome-en':'esphome_enabled',
   'sched-en':'sched_enabled', 'sched-stop-en':'sched_stop_en',
   'auto-start-en':'auto_start'
 };
@@ -1398,6 +1411,11 @@ function toggleConfirmMsg(id,val){
       +'\n\n若你用的是免帳號的公開 broker，對方可以用萬用字元列出所有在線裝置，'
       +'不需要知道你的 topic。'
       +'\n\n建議改用需要帳密的 broker 並使用 mqtts://。'
+      +'\n\n確定要開啟嗎？';
+  }
+  if(id==='esphome-en'&&val){
+    return '開啟後，同一個 WiFi 裡的 Home Assistant 可以開始和停止充電，不需要密碼。'
+      +'\n\nHome Assistant 的自動化也會真的啟動充電，離家前請確認充電槍和車輛的狀況。'
       +'\n\n確定要開啟嗎？';
   }
   if(id==='auto-start-en'&&val){
@@ -1509,7 +1527,7 @@ const CFG_ANCHOR={
   sta_enabled:'csta', beacon:'cb',
   stop_mode:'stop-mode-row', notify_url:'notify-mode-row',
   mqtt_broker_url:'mqtt-url', mqtt_topic_prefix:'mqtt-topic',
-  mqtt_cmd_enabled:'mqtt-cmd',
+  mqtt_cmd_enabled:'mqtt-cmd', esphome_enabled:'esphome-en',
   sched_enabled:'sched-en', sched_start_min:'sched-start',
   sched_stop_en:'sched-stop-en', sched_stop_min:'sched-stop',
   auto_start:'auto-start-en', psu_transport:'psu-transport-row',
@@ -1544,6 +1562,7 @@ function collectCfg(){
     mqtt_broker_url:document.getElementById('mqtt-url').value.trim(),
     mqtt_topic_prefix:document.getElementById('mqtt-topic').value.trim()||'tes/charger',
     mqtt_cmd_enabled:document.getElementById('mqtt-cmd').checked,
+    esphome_enabled:document.getElementById('esphome-en').checked,
     sched_enabled:document.getElementById('sched-en').checked,
     sched_start_min:timeToMin(document.getElementById('sched-start').value),
     sched_stop_en:document.getElementById('sched-stop-en').checked,

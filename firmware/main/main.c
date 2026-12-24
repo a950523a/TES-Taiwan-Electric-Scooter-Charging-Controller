@@ -15,6 +15,7 @@
 #include "services/log_svc.h"
 #include "services/trace_svc.h"
 #include "services/mqtt_svc.h"
+#include "services/esphome_svc.h"
 #include "services/scheduler_svc.h"
 #include "services/auto_volt.h"
 #include "services/factory_svc.h"
@@ -322,6 +323,7 @@ void app_main(void)
     spawn(task_network,  "network",  12288,  3);
     spawn(task_notify,   "notify",   6144,   2);
     spawn(task_mqtt,     "mqtt",     8192,   2);
+    spawn(task_esphome,  "esphome",  6144,   2);
     spawn(task_scheduler,"sched",    4096,   2);
     spawn(task_log,      "task_log", 4096,   1);   // 3 KB 時實機剩 896 B（2026-10-08），結束充電寫 NVS 時更深
     spawn(task_monitor,  "monitor",  4096,   1);
