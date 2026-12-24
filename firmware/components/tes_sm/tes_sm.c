@@ -324,6 +324,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
             break;
 
         case PRECHARGE_STEP_COMPLETE:
+            out->relay_on             = true;   // 上一拍已閉合；輸出每拍歸零，漏了這行觸點會跳開 10 ms
             sm->state                 = TES_STATE_CHARGING;
             sm->oc_hard_since         = 0;
             sm->no_current_since      = 0;
