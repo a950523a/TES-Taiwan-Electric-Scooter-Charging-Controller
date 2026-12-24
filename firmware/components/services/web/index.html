@@ -241,6 +241,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   <button class="b-start" onclick="act('/start')">▶&nbsp;開始充電</button>
   <button class="b-stop"  onclick="act('/stop')">◼&nbsp;停止充電</button>
 </div>
+<div id="act-msg" style="display:none;margin:-4px 2px 12px;color:#f66;font-size:.88em"></div>
 
 <!-- 網路狀態 -->
 <div class="card">
@@ -910,9 +911,48 @@ function fmt(s){
           :`${String(m).padStart(2,'0')}:${String(ss).padStart(2,'0')}`;
 }
 
+// ── 狀態更新的節奏 ───────────────────────────────────────────────────────────
+// 上一次回來才排下一次：以前用 setInterval，網路慢的時候請求會疊起來，把控制器唯一的
+// HTTP 執行緒塞滿，越慢越慢。按了開始／停止後的幾秒內加快到每 0.25 秒，看得到馬上有反應。
+let pollT=0,pollBusy=false,pollFastUntil=0,pollFails=0;
+function pollSoon(ms){clearTimeout(pollT);pollT=setTimeout(pollLoop,ms);}
+async function pollLoop(){
+  if(pollBusy)return;                       // 正在問，回來時會自己排下一次
+  pollBusy=true;
+  const t0=Date.now();
+  await poll();
+  pollBusy=false;
+  if(document.hidden)return;                // 切到背景就停，回來立刻更新
+  pollSoon(Math.max(50,(Date.now()<pollFastUntil?250:1000)-(Date.now()-t0)));
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollSoon(0);});
+
+function fetchT(url,ms,opt){
+  const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
+  return fetch(url,{...opt,signal:ac.signal}).finally(()=>clearTimeout(t));
+}
+
+// 按下去到狀態真的變了之前，按鈕顯示處理中
+let pendingAct=null;                        // {btn, text, from, until}
+function setPending(btn,label){
+  clearPending();
+  pendingAct={btn,html:btn.innerHTML,from:lastState,until:Date.now()+5000};
+  btn.innerHTML=label;btn.disabled=true;
+}
+function clearPending(){
+  if(!pendingAct)return;
+  pendingAct.btn.innerHTML=pendingAct.html;pendingAct.btn.disabled=false;pendingAct=null;
+}
+let lastState=null;
+
 async function poll(){
   try{
-    const d=await(await fetch('/status')).json();
+    const res=await fetchT('/status',4000);
+    if(!res.ok)throw 0;
+    const d=await res.json();
+    pollFails=0;
+    lastState=d.state;
+    if(pendingAct&&(d.state!==pendingAct.from||Date.now()>pendingAct.until))clearPending();
     renderPair(d.psu_pair);
     if(d.psu_pair&&d.psu_pair.needs_repair){
       // 更新前的配對只存了 MAC、沒有驗證金鑰：連不上，必須重新配對
@@ -1087,7 +1127,7 @@ async function poll(){
     const om=document.getElementById('ota-msg');
     const startBtn=document.querySelector('.b-start');
     const otaBusy=d.ota_state==='running'||d.ota_state==='rebooting'||(!d.ota_state&&d.ota_running);
-    if(startBtn)startBtn.disabled=otaBusy;
+    if(startBtn)startBtn.disabled=otaBusy||!!(pendingAct&&pendingAct.btn===startBtn);
     if(d.ota_source==='node'){
       // 轉傳給節點：進度與結果顯示在「周邊裝置」卡片（renderNodeUpdate），這裡只把按鈕鎖住
       pw.style.display='none';
@@ -1124,8 +1164,10 @@ async function poll(){
       updateCan(d.can);
     }
   }catch(e){
-    document.getElementById('ws').innerHTML='<span class="dot" style="background:#555"></span>離線';
-    document.getElementById('ts').textContent='--:--:--';
+    // 掉一次封包很平常：第一次失敗只說在重連，第二次才算離線
+    if(++pollFails>=2)document.getElementById('ws').innerHTML='<span class="dot" style="background:#555"></span>離線';
+    document.getElementById('ts').textContent=pollFails>=2?'--:--:--':'重新連線中…';
+    if(pendingAct&&Date.now()>pendingAct.until)clearPending();
   }
 }
 
@@ -1699,11 +1741,24 @@ async function save(){
   }
 }
 
+function actMsg(t){const m=document.getElementById('act-msg');m.textContent=t;m.style.display=t?'block':'none';}
 async function act(url){
-  try{
-    const r=await fetch(url,{method:'POST'});
-    if(r.status===409&&url==='/start')showMsg('✗ 韌體更新中，更新完成前不能開始充電','err');
-  }catch(e){}
+  const start=url==='/start';actMsg('');
+  const btn=document.querySelector(start?'.b-start':'.b-stop');
+  if(lastState==='idle'?start:!start)setPending(btn,start?'啟動中…':'停止中…');   // 狀態不會變的不顯示處理中
+  // 開始只送一次；停止送到為止（最多 4 次），重複送沒有副作用
+  for(let n=start?1:4;n;n--){
+    try{
+      const r=await fetchT(url,3000,{method:'POST'});
+      if(r.status===409&&start){clearPending();actMsg('✗ 韌體更新中，更新完成前不能開始充電');return;}
+      if(!r.ok)throw 0;
+      pollFastUntil=Date.now()+5000;pollSoon(0);
+      return;
+    }catch(e){}
+  }
+  clearPending();
+  actMsg(start?'✗ 沒有收到回應，請看狀態再決定要不要重按':'✗ 停止沒有送到，請再按一次或按機器上的按鍵');
+  pollSoon(0);
 }
 
 // ── 韌體更新：線上、上傳共用 ───────────────────────────────────────────────
@@ -2551,11 +2606,12 @@ function openMqttMonitor(){
   if(mqttMonitorUrl)window.open(mqttMonitorUrl,'_blank');
 }
 
-loadCfg();
-loadHistory();
-loadMqttLink();
-poll();
-setInterval(poll,1000);
+// 先要狀態和設定，看得到、按得到了再載紀錄。全部同時送只會互相排隊
+(async()=>{
+  await Promise.all([pollLoop(),loadCfg()]);
+  await loadHistory();
+  loadMqttLink();
+})();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 </script>
 </body>

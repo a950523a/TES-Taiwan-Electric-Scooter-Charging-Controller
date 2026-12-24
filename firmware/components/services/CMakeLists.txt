@@ -25,15 +25,8 @@ idf_component_register(
         "esphome_svc.c"
     INCLUDE_DIRS
         "include"
-    EMBED_TXTFILES
-        "web/index.html"
-        "web/devices.html"
-        "web/manifest.json"
-        "web/sw.js"
-        "web/icon.svg"
-        "web/hw.html"
-        "web/hw_board_base.svg"
-        "web/i18n.js"
+    PRIV_INCLUDE_DIRS
+        "."
     REQUIRES
         tes_protocol
         tes_sm
@@ -58,3 +51,16 @@ idf_component_register(
         bootloader_support
         esp_rom
 )
+
+# 網頁：建置時壓縮成 C 陣列（web/pack.py）
+set(web_dir ${COMPONENT_DIR}/web)
+set(web_c ${CMAKE_CURRENT_BINARY_DIR}/web_assets.c)
+idf_build_get_property(python PYTHON)
+add_custom_command(
+    OUTPUT ${web_c}
+    COMMAND ${python} ${web_dir}/pack.py ${web_dir} ${web_c}
+    DEPENDS ${web_dir}/pack.py ${web_dir}/index.html ${web_dir}/devices.html ${web_dir}/hw.html
+            ${web_dir}/i18n.js ${web_dir}/sw.js ${web_dir}/manifest.json ${web_dir}/icon.svg
+            ${web_dir}/hw_board_base.svg
+    VERBATIM)
+target_sources(${COMPONENT_LIB} PRIVATE ${web_c})

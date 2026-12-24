@@ -60,6 +60,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
+#include "web_assets.h"
 #include <stdatomic.h>
 #include <string.h>
 #include <stdlib.h>
@@ -226,52 +227,35 @@ static bool charger_is_busy(void)
 
 // ── GET / (embedded web UI) ───────────────────────────────────────────────────
 
-extern const uint8_t s_index_html_start[]   asm("_binary_index_html_start");
-extern const uint8_t s_index_html_end[]     asm("_binary_index_html_end");
-extern const uint8_t s_devices_html_start[] asm("_binary_devices_html_start");
-extern const uint8_t s_devices_html_end[]   asm("_binary_devices_html_end");
-extern const uint8_t s_manifest_json_start[] asm("_binary_manifest_json_start");
-extern const uint8_t s_manifest_json_end[]   asm("_binary_manifest_json_end");
-extern const uint8_t s_sw_js_start[]        asm("_binary_sw_js_start");
-extern const uint8_t s_sw_js_end[]          asm("_binary_sw_js_end");
-extern const uint8_t s_i18n_js_start[]      asm("_binary_i18n_js_start");
-extern const uint8_t s_i18n_js_end[]        asm("_binary_i18n_js_end");
-extern const uint8_t s_icon_svg_start[]     asm("_binary_icon_svg_start");
-extern const uint8_t s_icon_svg_end[]       asm("_binary_icon_svg_end");
-extern const uint8_t s_hw_html_start[]      asm("_binary_hw_html_start");
-extern const uint8_t s_hw_html_end[]        asm("_binary_hw_html_end");
-extern const uint8_t s_hw_board_base_svg_start[] asm("_binary_hw_board_base_svg_start");
-extern const uint8_t s_hw_board_base_svg_end[]   asm("_binary_hw_board_base_svg_end");
 
 // "/"        → 裝置列表（先看到有哪幾台，再點進去）
 // "/control" → 原本的控制介面
-// 頁面內容綁在韌體裡，每次 OTA 都可能改變。max-age=86400 會讓使用者在更新後
-// 最多卡在舊頁面 24 小時（且無從察覺）—— 對裝置自帶的 UI 是錯誤的取捨。
-// 頁面只有數十 KB 又是區網直連，每次重新取用的成本遠低於顯示過期介面。
-// 離線能力不受影響：Service Worker 的 Cache API 與 HTTP 快取是各自獨立的。
+// 頁面內容綁在韌體裡，每次 OTA 都可能改變，所以頁面一律 no-cache：瀏覽器每次都問，
+// ETag（內容雜湊）沒變就只回 304，不重傳。網址帶 ?v=雜湊 的檔案（i18n）內容變了網址就變，可以永久快取。
 #define UI_CACHE_CONTROL "no-cache"
+#define CACHE_FOREVER    "max-age=31536000, immutable"
 
-static esp_err_t handle_get_root(httpd_req_t *req)
+// 送一個壓縮好的網頁檔案。所有瀏覽器都收 gzip；用 curl 看要加 --compressed
+static esp_err_t send_asset(httpd_req_t *req, const web_asset_t *a, const char *cache)
 {
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", UI_CACHE_CONTROL);
-    httpd_resp_send(req, (const char *)s_devices_html_start,
-                    s_devices_html_end - s_devices_html_start);
-    return ESP_OK;
+    char inm[24];
+    httpd_resp_set_hdr(req, "Cache-Control", cache);
+    httpd_resp_set_hdr(req, "ETag", a->etag);
+    if (httpd_req_get_hdr_value_str(req, "If-None-Match", inm, sizeof inm) == ESP_OK && strcmp(inm, a->etag) == 0) {
+        httpd_resp_set_status(req, "304 Not Modified");
+        return httpd_resp_send(req, NULL, 0);
+    }
+    httpd_resp_set_type(req, a->type);
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, (const char *)a->data, a->len);
 }
+
+static esp_err_t handle_get_root(httpd_req_t *req)    { return send_asset(req, &web_devices, UI_CACHE_CONTROL); }
+static esp_err_t handle_get_control(httpd_req_t *req) { return send_asset(req, &web_index, UI_CACHE_CONTROL); }
 
 static const httpd_uri_t s_uri_get_root = {
     .uri = "/", .method = HTTP_GET, .handler = handle_get_root
 };
-
-static esp_err_t handle_get_control(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", UI_CACHE_CONTROL);
-    httpd_resp_send(req, (const char *)s_index_html_start,
-                    s_index_html_end - s_index_html_start);
-    return ESP_OK;
-}
 
 static const httpd_uri_t s_uri_get_control = {
     .uri = "/control", .method = HTTP_GET, .handler = handle_get_control
@@ -1211,14 +1195,7 @@ static const httpd_uri_t s_uri_post_node_upload = {
 
 // ── GET /manifest.json ────────────────────────────────────────────────────────
 
-static esp_err_t handle_get_manifest(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "application/manifest+json");
-    httpd_resp_set_hdr(req, "Cache-Control", "max-age=3600");
-    httpd_resp_send(req, (const char *)s_manifest_json_start,
-                    s_manifest_json_end - s_manifest_json_start);
-    return ESP_OK;
-}
+static esp_err_t handle_get_manifest(httpd_req_t *req) { return send_asset(req, &web_manifest, "max-age=3600"); }
 
 static const httpd_uri_t s_uri_get_manifest = {
     .uri = "/manifest.json", .method = HTTP_GET, .handler = handle_get_manifest
@@ -1226,56 +1203,33 @@ static const httpd_uri_t s_uri_get_manifest = {
 
 // ── GET /sw.js ────────────────────────────────────────────────────────────────
 
-static esp_err_t handle_get_sw(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "application/javascript");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");   // SW must always be fresh
-    httpd_resp_send(req, (const char *)s_sw_js_start,
-                    s_sw_js_end - s_sw_js_start);
-    return ESP_OK;
-}
+static esp_err_t handle_get_sw(httpd_req_t *req) { return send_asset(req, &web_sw, "no-cache"); }   // SW must always be fresh
 
 static const httpd_uri_t s_uri_get_sw = {
     .uri = "/sw.js", .method = HTTP_GET, .handler = handle_get_sw
 };
 
 // ── GET /i18n.js ──────────────────────────────────────────────────────────────
-// 網頁的中／英對照表與切換（2026-10-17）。/control、/、/hw 都載入，約 40 KB。
-// ETag = 韌體映像的 SHA-256 前 8 bytes：瀏覽器每次都問，但 OTA 之前都只回 304，不用重傳
+// 網頁的中／英切換（2026-10-17），/control、/、/hw 都載入。對照表在 /i18n-en.js，英文模式才抓（pack.py 拆的）
 
 static esp_err_t handle_get_i18n(httpd_req_t *req)
 {
-    const esp_app_desc_t *app = esp_app_get_description();
-    char etag[20];
-    snprintf(etag, sizeof etag, "\"%02x%02x%02x%02x%02x%02x%02x%02x\"",
-             app->app_elf_sha256[0], app->app_elf_sha256[1], app->app_elf_sha256[2], app->app_elf_sha256[3],
-             app->app_elf_sha256[4], app->app_elf_sha256[5], app->app_elf_sha256[6], app->app_elf_sha256[7]);
-    char inm[24];
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-    httpd_resp_set_hdr(req, "ETag", etag);
-    if (httpd_req_get_hdr_value_str(req, "If-None-Match", inm, sizeof inm) == ESP_OK && strcmp(inm, etag) == 0) {
-        httpd_resp_set_status(req, "304 Not Modified");
-        return httpd_resp_send(req, NULL, 0);
-    }
-    httpd_resp_set_type(req, "application/javascript; charset=utf-8");
-    // EMBED_TXTFILES 在最後補了一個 NUL，不要送出去
-    return httpd_resp_send(req, (const char *)s_i18n_js_start, s_i18n_js_end - s_i18n_js_start - 1);
+    char q[4];   // 有帶 ?v= 才是頁面自己抓的那種網址
+    bool versioned = httpd_req_get_url_query_str(req, q, sizeof q) != ESP_ERR_NOT_FOUND;
+    bool en = strncmp(req->uri, "/i18n-en.js", 11) == 0;
+    return send_asset(req, en ? &web_i18n_en : &web_i18n, versioned ? CACHE_FOREVER : UI_CACHE_CONTROL);
 }
 
 static const httpd_uri_t s_uri_get_i18n = {
     .uri = "/i18n.js", .method = HTTP_GET, .handler = handle_get_i18n
 };
+static const httpd_uri_t s_uri_get_i18n_en = {
+    .uri = "/i18n-en.js", .method = HTTP_GET, .handler = handle_get_i18n
+};
 
 // ── GET /icon.svg ─────────────────────────────────────────────────────────────
 
-static esp_err_t handle_get_icon(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "image/svg+xml");
-    httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
-    httpd_resp_send(req, (const char *)s_icon_svg_start,
-                    s_icon_svg_end - s_icon_svg_start);
-    return ESP_OK;
-}
+static esp_err_t handle_get_icon(httpd_req_t *req) { return send_asset(req, &web_icon, "max-age=86400"); }
 
 static const httpd_uri_t s_uri_get_icon = {
     .uri = "/icon.svg", .method = HTTP_GET, .handler = handle_get_icon
@@ -1464,20 +1418,23 @@ static const char *txt_get(const mdns_result_t *r, const char *key)
     return NULL;
 }
 
-static esp_err_t handle_get_devices(httpd_req_t *req)
+// 搜尋在背景做（devices_tick，task_network），結果留著：httpd 只有一個工作執行緒，
+// 以前在 handler 裡等 2 秒，那 2 秒內其他所有請求（別的手機、/status）都卡住（2026-12-25）。
+#define DEV_SCAN_MS      2000
+#define DEV_FRESH_MS     60000          // 這麼新的結果直接用
+#define DEV_REFRESH_MS   600000         // 沒人問也每 10 分鐘更新一次，打開網頁時馬上有清單
+static SemaphoreHandle_t s_dev_lock;    // 保護 s_dev_json
+static char             *s_dev_json;    // 最近一次的 "devices" 陣列；NULL = 還沒搜尋過
+static uint32_t          s_dev_ms;
+static atomic_bool       s_dev_want;    // 有人要新的
+static atomic_bool       s_dev_busy;
+
+static char *devices_build(mdns_result_t *results)
 {
-    httpd_resp_set_type(req, "application/json");
-    set_cors(req);
-
     const charger_config_t *cfg = config_svc_get();
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "self_id", cfg->device_id);
-    cJSON *arr = cJSON_AddArrayToObject(root, "devices");
-
+    cJSON *arr = cJSON_CreateArray();
     bool self_seen = false;
-    mdns_result_t *results = NULL;
-    // 2 秒足夠涵蓋一般家用網段；HTTP handler 阻塞這段時間可以接受
-    if (s_mdns_ok && mdns_query_ptr("_http", "_tcp", 2000, 20, &results) == ESP_OK) {
+    {
         for (mdns_result_t *r = results; r; r = r->next) {
             const char *mark = txt_get(r, "dev");
             if (!mark || strcmp(mark, MDNS_DEV_MARKER) != 0) continue;   // 不是我們的裝置
@@ -1503,7 +1460,6 @@ static esp_err_t handle_get_devices(httpd_req_t *req)
             cJSON_AddStringToObject(o, "ip", ipbuf);
             cJSON_AddItemToArray(arr, o);
         }
-        mdns_query_results_free(results);
     }
 
     // 自己不一定會出現在查詢結果裡（多數 mDNS 實作不回應自己發出的查詢），
@@ -1522,11 +1478,77 @@ static esp_err_t handle_get_devices(httpd_req_t *req)
         cJSON_AddItemToArray(arr, o);
     }
 
-    char *json = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (json) { httpd_resp_sendstr(req, json); free(json); }
-    else      { httpd_resp_sendstr(req, "{\"devices\":[]}"); }
-    return ESP_OK;
+    char *json = cJSON_PrintUnformatted(arr);
+    cJSON_Delete(arr);
+    return json;
+}
+
+// task_network 每 100 ms
+static void devices_tick(uint32_t now)
+{
+    static mdns_search_once_t *q;
+    if (q) {
+        mdns_result_t *res = NULL;
+        if (!mdns_query_async_get_results(q, 0, &res, NULL)) return;
+        char *json = devices_build(res);
+        mdns_query_results_free(res);
+        mdns_query_async_delete(q);
+        q = NULL;
+        xSemaphoreTake(s_dev_lock, portMAX_DELAY);
+        char *old = s_dev_json;
+        if (json) { s_dev_json = json; s_dev_ms = now; } else old = NULL;
+        xSemaphoreGive(s_dev_lock);
+        free(old);
+        atomic_store(&s_dev_busy, false);
+        return;
+    }
+    if (!s_mdns_ok || !s_connected) return;
+    static uint32_t last_try;
+    bool due = !s_dev_json || (uint32_t)(now - s_dev_ms) > DEV_REFRESH_MS;
+    if (!atomic_load(&s_dev_want) && !(due && (uint32_t)(now - last_try) > 5000)) return;
+    last_try = now;
+    atomic_store(&s_dev_busy, true);
+    atomic_store(&s_dev_want, false);
+    q = mdns_query_async_new(NULL, "_http", "_tcp", MDNS_TYPE_PTR, DEV_SCAN_MS, 20, NULL);
+    if (!q) atomic_store(&s_dev_busy, false);
+}
+
+// GET /devices        結果 60 秒內就直接回，否則等搜尋做完（最多 2.5 秒；App 和舊頁面用）
+// GET /devices?fast=1 立刻回手上有的，"scanning":true = 正在更新，等一下再問一次
+static esp_err_t handle_get_devices(httpd_req_t *req)
+{
+    char query[16] = "";
+    httpd_req_get_url_query_str(req, query, sizeof query);
+    bool fast = strncmp(query, "fast=1", 6) == 0;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+
+    xSemaphoreTake(s_dev_lock, portMAX_DELAY);
+    bool have = s_dev_json != NULL;
+    uint32_t age = now - s_dev_ms;
+    xSemaphoreGive(s_dev_lock);
+    if (!have || age > (fast ? 5000 : DEV_FRESH_MS)) {
+        if (s_mdns_ok && s_connected) atomic_store(&s_dev_want, true);
+        for (int i = 0; !fast && i < 25 && (atomic_load(&s_dev_want) || atomic_load(&s_dev_busy)); i++)
+            vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    char *self = NULL;                                   // 還沒搜尋過（或只有熱點）：至少有自己
+    xSemaphoreTake(s_dev_lock, portMAX_DELAY);
+    const char *arr = s_dev_json;
+    if (!arr) arr = self = devices_build(NULL);
+    size_t n = arr ? strlen(arr) + 96 : 0;
+    char *out = arr ? malloc(n) : NULL;
+    if (out) snprintf(out, n, "{\"self_id\":\"%s\",\"known\":%s,\"scanning\":%s,\"devices\":%s}",
+                      config_svc_get()->device_id, s_dev_json ? "true" : "false",
+                      atomic_load(&s_dev_want) || atomic_load(&s_dev_busy) ? "true" : "false", arr);
+    xSemaphoreGive(s_dev_lock);
+    free(self);
+
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    esp_err_t r = httpd_resp_sendstr(req, out ? out : "{\"devices\":[]}");
+    free(out);
+    return r;
 }
 
 static const httpd_uri_t s_uri_get_devices = {
@@ -2242,13 +2264,7 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *root, const char *status)
     return ESP_OK;
 }
 
-static esp_err_t handle_get_hw_page(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", UI_CACHE_CONTROL);
-    httpd_resp_send(req, (const char *)s_hw_html_start, s_hw_html_end - s_hw_html_start);
-    return ESP_OK;
-}
+static esp_err_t handle_get_hw_page(httpd_req_t *req) { return send_asset(req, &web_hw, UI_CACHE_CONTROL); }
 
 static const httpd_uri_t s_uri_get_hw_page = {
     .uri = "/hw", .method = HTTP_GET, .handler = handle_get_hw_page
@@ -2263,6 +2279,8 @@ static const httpd_uri_t s_uri_get_hw_page = {
 static esp_err_t handle_get_hw_board(httpd_req_t *req)
 {
     const factory_info_t *fi = factory_svc_get();
+    if (fi->state != FACTORY_VALID && adc_driver_board()->level == 0)
+        return send_asset(req, &web_board_base, UI_CACHE_CONTROL);
     httpd_resp_set_hdr(req, "Cache-Control", UI_CACHE_CONTROL);
     if (fi->state == FACTORY_VALID) {
         httpd_resp_set_type(req, "image/svg+xml");
@@ -2278,11 +2296,6 @@ static esp_err_t handle_get_hw_board(httpd_req_t *req)
             off += n;
         }
         return httpd_resp_send_chunk(req, NULL, 0);
-    }
-    if (adc_driver_board()->level == 0) {
-        httpd_resp_set_type(req, "image/svg+xml");
-        return httpd_resp_send(req, (const char *)s_hw_board_base_svg_start,
-                               s_hw_board_base_svg_end - s_hw_board_base_svg_start);
     }
     httpd_resp_set_status(req, "404 Not Found");
     httpd_resp_set_type(req, "text/plain");
@@ -2413,6 +2426,15 @@ static esp_err_t handle_get_hw_json(httpd_req_t *req)
             cJSON_AddNumberToObject(o, "rssi", ap.rssi);
         else
             cJSON_AddNullToObject(o, "rssi");
+        {   // 無線電實際的狀態（設定值不等於生效值）：頻道、頻寬 1=20/2=40 MHz、省電 0=關、發射功率 dBm
+            uint8_t ch = 0; wifi_second_chan_t sc2 = 0; wifi_bandwidth_t bw = 0; wifi_ps_type_t ps = 0; int8_t p = 0;
+            esp_wifi_get_channel(&ch, &sc2); esp_wifi_get_bandwidth(WIFI_IF_STA, &bw);
+            esp_wifi_get_ps(&ps); esp_wifi_get_max_tx_power(&p);
+            cJSON *w = cJSON_AddObjectToObject(o, "wifi");
+            cJSON_AddNumberToObject(w, "ch", ch);  cJSON_AddNumberToObject(w, "ch2", sc2);
+            cJSON_AddNumberToObject(w, "bw", bw);  cJSON_AddNumberToObject(w, "ps", ps);
+            cJSON_AddNumberToObject(w, "tx_dbm", p / 4.0);
+        }
         cJSON *tasks = cJSON_AddArrayToObject(o, "tasks");
         const char *name;
         int free_b;
@@ -2690,6 +2712,7 @@ void network_svc_wifi_tick(void)
     static uint32_t last;
     if (!s_wifi_started) return;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    devices_tick(now);
     if (s_scan_ready) {
         s_scan_ready = false;
         s_mgr_scanning = false;
@@ -2874,6 +2897,7 @@ static void start_http_server(void)
     httpd_register_uri_handler(s_server, &s_uri_get_manifest);
     httpd_register_uri_handler(s_server, &s_uri_get_sw);
     httpd_register_uri_handler(s_server, &s_uri_get_i18n);
+    httpd_register_uri_handler(s_server, &s_uri_get_i18n_en);
     httpd_register_uri_handler(s_server, &s_uri_get_icon);
     httpd_register_uri_handler(s_server, &s_uri_get_wifi_scan);
     httpd_register_uri_handler(s_server, &s_uri_get_history);
@@ -2919,6 +2943,7 @@ esp_err_t network_svc_init(void)
     esp_netif_create_default_wifi_ap();
     esp_netif_create_default_wifi_sta();
     s_scan_lock = xSemaphoreCreateBinary();
+    s_dev_lock  = xSemaphoreCreateMutex();
     xSemaphoreGive(s_scan_lock);
     s_sta_enabled_boot = cfg->sta_enabled;
     s_wifi_gen_seen    = config_svc_wifi_gen();
@@ -2950,6 +2975,11 @@ void network_svc_start(void)
     if (ps != ESP_OK) {
         ESP_LOGW(TAG, "esp_wifi_set_ps(NONE) failed: %s", esp_err_to_name(ps));
     }
+
+    // 20 MHz（2026-12-25）：預設的 40 MHz 在公寓的 2.4 GHz 會吃到隔壁頻道的干擾，封包一直掉。
+    // 網頁和 OTA 用不到 40 MHz 的速率，少掉包比較重要
+    esp_err_t bw = esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20);
+    if (bw != ESP_OK) ESP_LOGW(TAG, "esp_wifi_set_bandwidth: %s", esp_err_to_name(bw));
 
     // 連線由 network_svc_wifi_tick() 處理：先掃描，挑記住的網路裡訊號最強的。
     // 第一次 tick 前就先擋住 ESP-NOW 握手：開機掃描會路過每個頻道

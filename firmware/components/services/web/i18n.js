@@ -158,6 +158,9 @@
     'https://ntfy.sh/your-topic 或任意 Webhook URL': 'https://ntfy.sh/your-topic or any webhook URL',
     '📡 MQTT 遠端監控': '📡 MQTT remote monitoring', 'Broker URL（空白 = 停用）': 'Broker URL (empty = disabled)',
     'mqtts://帳號:密碼@xxxx.emqxsl.com:8883': 'mqtts://user:pass@xxxx.emqxsl.com:8883',
+    '本機': 'This unit', '啟動中…': 'Starting…', '停止中…': 'Stopping…', '重新連線中…': 'Reconnecting…',
+    '✗ 沒有收到回應，請看狀態再決定要不要重按': '✗ No reply. Check the status before pressing again',
+    '✗ 停止沒有送到，請再按一次或按機器上的按鍵': '✗ Stop was not delivered. Press again, or use the button on the charger',
     '🏠 智慧家庭（Home Assistant）': '🏠 Smart home (Home Assistant)', '加入 Home Assistant（ESPHome）': 'Add to Home Assistant (ESPHome)',
     '打開後，Home Assistant 會自動發現這台充電樁，加入後是一個「充電」開關：充電中是開，待機是關，也能從那裡開始和停止充電。':
       'When on, Home Assistant discovers this charger by itself. It appears as one switch: on while charging, off when idle; it can also start and stop charging.',
@@ -424,6 +427,10 @@
   var CJK = /[　-〿一-鿿＀-￯]/;
   var norm = function (s) { return s.replace(/\s+/g, ' ').trim(); };
   var exact = {}, pats = [], subs = [], loose = [];
+  var ready = false;
+  function build() {   // 第一次要翻的時候才做：韌體版的對照表是另一個檔案（pack.py 拆的），載入順序在這個檔案之後
+  ready = true;
+  EN = EN || window.TES_EN || {};
   Object.keys(EN).forEach(function (k) {
     var n = norm(k);
     if (k.indexOf('{}') >= 0) {
@@ -439,6 +446,7 @@
     }
   });
   subs.sort(function (a, b) { return b[0].length - a[0].length; });   // 長的先換
+  }
 
   function fill(v, g) {
     if (typeof v === 'function') return v.apply(null, g);
@@ -448,6 +456,7 @@
 
   function tr(s) {
     if (!s || !CJK.test(s)) return s;
+    if (!ready) build();
     var lead = s.match(/^\s*/)[0], tail = s.match(/\s*$/)[0], n = norm(s);
     if (exact[n] !== undefined) {   // 原文前後已有空白時，譯文自己的前後空白不要再加一次
       var e = exact[n];
