@@ -703,6 +703,12 @@ to get a merge commit at all). About 50 commits since v3.6.2, among them:
 text, the four auto-start fixes, the ENDING relay hold (all three verified only in the PC simulator and a host
 harness), plus the items in the private pending-verification list. Scheduled charging is Beta for that reason.
 
+**Released 2026-12-25 as v3.7.0**, with what `dev` gained after that merge: supply-loss stop from a measuring power
+node, estimated completion time, WiFi icon on the OLED, WiFi joining with b/g first and per access point, gzip'd web
+assets, the Home Assistant (ESPHome) switch (off by default), vehicle CAN content outside the standard, and the main
+relay no longer opening for 10 ms on PRE_CHARGE -> CHARGING. Checked with a real vehicle on V1.3 the same day: start,
+one relay closing, charging, CAN extras. Not checked by then: the end of a session, a real Home Assistant.
+
 Pushing `main` deploys GitHub Pages, which republishes `tes_charger_flash.bin` on the public first-flash tool,
 so a push is what puts a release in front of users. **`main` carries firmware only** (hardware left this repo
 2026-10-04, see **Hardware**). Never fast-forward `main` to `dev` — merge with a merge commit.
