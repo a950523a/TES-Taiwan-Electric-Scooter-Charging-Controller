@@ -249,6 +249,7 @@ void task_notify(void *arg)
     charger_event_t evt;
     bool was_charging = false;
     int64_t charge_start_ms = 0;
+    uint8_t last_soc = 0;   // 充電中（含 ENDING）最後一次非零的 SOC，見下面「充電完成」
 
     for (;;) {
         bool got = xQueueReceive(q, &evt, pdMS_TO_TICKS(LIVE_POLL_MS)) == pdTRUE;
@@ -259,6 +260,10 @@ void task_notify(void *arg)
         // 先更新「是否在充電、何時開始」，再看能不能送：狀態追蹤不能因為當下斷線或
         // 沒有推播對象就跳過，否則開始時剛好斷線，完成時就沒有通知、時長也算錯
         tes_state_t new_state = (tes_state_t)evt.payload[0];
+        // SOC 也自己記（2026-12-10，實車：充到 100% 通知卻是「SOC 0%」）：回到 IDLE 時 task_tes_sm 把車端資料
+        // 清掉（防止拿上一輪的 0x500 重新開始，不能動），這裡再讀快照就是 0 —— 和下面的時長同一個坑。
+        // 事件帶著轉換那一拍的 SOC；0 代表沒收到 0x501，不蓋掉之前記的
+        if (evt.payload[1] != 0 && (was_charging || new_state == TES_STATE_CHARGING)) last_soc = evt.payload[1];
         bool started  = (new_state == TES_STATE_CHARGING && !was_charging);
         bool finished = (new_state == TES_STATE_IDLE && was_charging);
         uint32_t secs = 0;
@@ -270,6 +275,7 @@ void task_notify(void *arg)
                 soc = g_snapshot.soc;
                 xSemaphoreGive(g_snapshot_mutex);
             }
+            last_soc = soc ? soc : last_soc;
             charge_mark_set(soc);       // 這次充電被當機／斷電打斷的話，重開機後靠它補發
             s_new_session = true;       // 重開前那筆還沒補發的話，補發後不能清掉這個新的標記
         } else if (new_state == TES_STATE_IDLE || new_state == TES_STATE_FAULT ||
@@ -299,9 +305,9 @@ void task_notify(void *arg)
                 uint32_t h = secs / 3600;
                 uint32_t m = (secs % 3600) / 60;
                 if (h > 0) {
-                    snprintf(msg, sizeof(msg), "SOC %d%%  %luh %02lum", snap.soc, (unsigned long)h, (unsigned long)m);
+                    snprintf(msg, sizeof(msg), "SOC %u%%  %luh %02lum", (unsigned)last_soc, (unsigned long)h, (unsigned long)m);
                 } else {
-                    snprintf(msg, sizeof(msg), "SOC %d%%  %lum", snap.soc, (unsigned long)m);
+                    snprintf(msg, sizeof(msg), "SOC %u%%  %lum", (unsigned)last_soc, (unsigned long)m);
                 }
                 notify_svc_broadcast("充電完成", msg, "Charging complete", msg, 3);
             }

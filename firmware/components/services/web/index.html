@@ -241,6 +241,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   <button class="b-start" onclick="act('/start')">▶&nbsp;開始充電</button>
   <button class="b-stop"  onclick="act('/stop')">◼&nbsp;停止充電</button>
 </div>
+<div id="act-msg" style="display:none;margin:-4px 2px 12px;color:#f66;font-size:.88em"></div>
 
 <!-- 網路狀態 -->
 <div class="card">
@@ -464,6 +465,17 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       MQTT 設定變更後需重啟生效
     </div>
   </div>
+  <div id="ha-box" style="display:none;border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
+    <label class="lbl2" style="margin-bottom:8px;display:block">🏠 智慧家庭（Home Assistant） <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
+    <div class="chk-row">
+      <input type="checkbox" id="esphome-en">
+      <span>加入 Home Assistant（ESPHome）</span>
+    </div>
+    <div style="font-size:.78em;color:#555;margin-top:8px;line-height:1.7">
+      打開後，Home Assistant 會自動發現這台充電樁，加入後是一個「充電」開關：充電中是開，待機是關，也能從那裡開始和停止充電。<br>
+      沒有自動出現時：設定 → 裝置與服務 → 新增整合 → ESPHome，主機填這台的 IP 位址，連接埠 6053，加密金鑰留空。
+    </div>
+  </div>
   <div style="border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
     <label class="lbl2" style="margin-bottom:8px;display:block">⏰ 定時充電 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
     <div class="chk-row">
@@ -663,6 +675,17 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       <div class="row"><span class="lbl">本次最大充電電流</span><span id="c5f0-ma" class="val">--</span></div>
       <div class="row"><span class="lbl">車輛製造商編號</span><span id="c5f0-mk" class="val">--</span></div>
 
+    <!-- 規範沒定義的內容（車輛辨識用） -->
+    <div class="can-hdr"><span class="can-tag can-rx">← RX</span><span class="can-name">標準以外（車輛辨識）</span></div>
+    <div class="row"><span class="lbl">特徵碼</span><span id="cx-sig" class="val" style="font-family:monospace;font-size:.8em;text-align:right">--</span></div>
+    <div class="row"><span class="lbl">車輛標識 (0x580/581)</span><span id="cx-vid" class="val" style="word-break:break-all;text-align:right">--</span></div>
+    <div class="row"><span class="lbl">協議標識 (0x582/583)</span><span id="cx-pid" class="val" style="word-break:break-all;text-align:right">--</span></div>
+    <div class="row"><span class="lbl">0x500 預備位元</span><span id="cx-500" class="val">--</span></div>
+    <div class="row"><span class="lbl">0x501 備用 (byte 6-7)</span><span id="cx-501" class="val">--</span></div>
+    <div class="row"><span class="lbl">0x5F0 預備／備用</span><span id="cx-5f0" class="val">--</span></div>
+    <div style="font-size:.78em;color:#555;margin:6px 0 2px">原始訊框（最近一次連線，黃色＝有變動的位元組）</div>
+    <div id="cx-raw" style="font-family:monospace;font-size:.8em;line-height:1.7">--</div>
+
     <!-- 0x508 -->
     <div class="can-hdr"><span class="can-tag can-tx">TX →</span><span class="can-id">0x508</span><span class="can-name">充電樁狀態</span><span id="live-508" class="can-live">--</span></div>
     <div class="row"><span class="lbl">故障旗標</span><span id="c508-fault" class="val">--</span></div>
@@ -799,9 +822,16 @@ const FAULTS={
  4:{title:'車輛的接觸器沒有閉合',
     why:(a,b)=>`等了 ${a} 秒，車輛仍回報接觸器開路（狀態 0x${b.toString(16).padStart(2,'0').toUpperCase()}）。`,
     act:'這是車輛端的狀況。確認電池溫度、SOC 是否在可充電範圍，或查看車輛儀表板的訊息。'},
- 5:{title:'電源供應器斷線',
-    why:(a)=>`充電進行 ${a} 秒後與 PSU 失去通訊，已立即停止輸出。`,
-    act:'檢查 PSU 電源是否正常；UART 模式檢查接線，ESP-NOW 模式檢查距離與配對狀態。'},
+ // ctx_b 的 0x8000（2026-12-08）= 連線還在、但電源沒有輸出：車輛要求電流，量到的電流（量測節點或聯明回報）卻連續 10 秒幾乎 0 A
+ // （插座斷電、電源停止輸出時，車輛不會自己斷接觸器，電池會倒灌回電源）。低 15 位 = 當時車輛的請求（0.1 A）。
+ // 充電紀錄只存 ctx_a（b 傳 0），分不出兩種，所以 b 沒有 0x8000 時標題一律「電源斷線或沒有輸出」，即時面板靠 why 說清楚
+ 5:{title:(a,b)=>(b&0x8000)?'電源沒有輸出':'電源斷線或沒有輸出',
+    why:(a,b)=>(b&0x8000)
+      ?`充電進行 ${a} 秒後，車輛要求 <b>${V(b&0x7FFF)} A</b>，量到的電流卻連續 10 秒幾乎是 0 A，已停止充電。`
+      :`充電進行 ${a} 秒後與 PSU 失去通訊，已立即停止輸出。`,
+    act:(a,b)=>(b&0x8000)
+      ?'檢查電源的插座有沒有電、電源有沒有輸出。旋鈕電源：旋鈕電壓要比電池電壓高；有接電流量測節點的話，也檢查它的接線方向。'
+      :'檢查 PSU 電源是否正常；UART 模式檢查接線，ESP-NOW 模式檢查距離與配對狀態。'},
  6:{title:(a)=>(a&1)?'車輛判定供電異常':'車輛電池異常',
     why:(a,b)=>{
       const f=bitNames(a,V500_FAULT_BITS);
@@ -881,9 +911,48 @@ function fmt(s){
           :`${String(m).padStart(2,'0')}:${String(ss).padStart(2,'0')}`;
 }
 
+// ── 狀態更新的節奏 ───────────────────────────────────────────────────────────
+// 上一次回來才排下一次：以前用 setInterval，網路慢的時候請求會疊起來，把控制器唯一的
+// HTTP 執行緒塞滿，越慢越慢。按了開始／停止後的幾秒內加快到每 0.25 秒，看得到馬上有反應。
+let pollT=0,pollBusy=false,pollFastUntil=0,pollFails=0;
+function pollSoon(ms){clearTimeout(pollT);pollT=setTimeout(pollLoop,ms);}
+async function pollLoop(){
+  if(pollBusy)return;                       // 正在問，回來時會自己排下一次
+  pollBusy=true;
+  const t0=Date.now();
+  await poll();
+  pollBusy=false;
+  if(document.hidden)return;                // 切到背景就停，回來立刻更新
+  pollSoon(Math.max(50,(Date.now()<pollFastUntil?250:1000)-(Date.now()-t0)));
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollSoon(0);});
+
+function fetchT(url,ms,opt){
+  const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
+  return fetch(url,{...opt,signal:ac.signal}).finally(()=>clearTimeout(t));
+}
+
+// 按下去到狀態真的變了之前，按鈕顯示處理中
+let pendingAct=null;                        // {btn, text, from, until}
+function setPending(btn,label){
+  clearPending();
+  pendingAct={btn,html:btn.innerHTML,from:lastState,until:Date.now()+5000};
+  btn.innerHTML=label;btn.disabled=true;
+}
+function clearPending(){
+  if(!pendingAct)return;
+  pendingAct.btn.innerHTML=pendingAct.html;pendingAct.btn.disabled=false;pendingAct=null;
+}
+let lastState=null;
+
 async function poll(){
   try{
-    const d=await(await fetch('/status')).json();
+    const res=await fetchT('/status',4000);
+    if(!res.ok)throw 0;
+    const d=await res.json();
+    pollFails=0;
+    lastState=d.state;
+    if(pendingAct&&(d.state!==pendingAct.from||Date.now()>pendingAct.until))clearPending();
     renderPair(d.psu_pair);
     if(d.psu_pair&&d.psu_pair.needs_repair){
       // 更新前的配對只存了 MAC、沒有驗證金鑰：連不上，必須重新配對
@@ -946,7 +1015,10 @@ async function poll(){
     }else if(d.timer_running&&d.remaining_seconds>0){
       trRow.style.display='flex';
       trLbl.textContent='剩餘時間';
-      document.getElementById('rem').textContent=fmt(d.remaining_seconds);
+      // 預計完成時刻：用手機／電腦自己的時鐘加上剩餘時間（不依賴控制器有沒有對過時）
+      const eta=new Date(Date.now()+d.remaining_seconds*1000);
+      document.getElementById('rem').textContent=fmt(d.remaining_seconds)+'（預計 '+
+        String(eta.getHours()).padStart(2,'0')+':'+String(eta.getMinutes()).padStart(2,'0')+' 完成）';
     }else{
       trRow.style.display='none';
     }
@@ -1055,7 +1127,7 @@ async function poll(){
     const om=document.getElementById('ota-msg');
     const startBtn=document.querySelector('.b-start');
     const otaBusy=d.ota_state==='running'||d.ota_state==='rebooting'||(!d.ota_state&&d.ota_running);
-    if(startBtn)startBtn.disabled=otaBusy;
+    if(startBtn)startBtn.disabled=otaBusy||!!(pendingAct&&pendingAct.btn===startBtn);
     if(d.ota_source==='node'){
       // 轉傳給節點：進度與結果顯示在「周邊裝置」卡片（renderNodeUpdate），這裡只把按鈕鎖住
       pw.style.display='none';
@@ -1092,8 +1164,10 @@ async function poll(){
       updateCan(d.can);
     }
   }catch(e){
-    document.getElementById('ws').innerHTML='<span class="dot" style="background:#555"></span>離線';
-    document.getElementById('ts').textContent='--:--:--';
+    // 掉一次封包很平常：第一次失敗只說在重連，第二次才算離線
+    if(++pollFails>=2)document.getElementById('ws').innerHTML='<span class="dot" style="background:#555"></span>離線';
+    document.getElementById('ts').textContent=pollFails>=2?'--:--:--':'重新連線中…';
+    if(pendingAct&&Date.now()>pendingAct.until)clearPending();
   }
 }
 
@@ -1183,6 +1257,22 @@ function updateCan(c){
   document.getElementById('c5f0-b1').innerHTML=flagDot(f0&0x02,'熔接異常','正常');
   document.getElementById('c5f0-ma').textContent=(c.v5f0_max_current||0).toFixed(1)+' A';
   document.getElementById('c5f0-mk').textContent=c.v5f0_maker||0;
+  // 標準以外：vid_text 是車子送來的字串，一律用 textContent，不進 innerHTML
+  const x=c.ext;
+  if(x){
+    const fr=x.frames||[], got=fr.length>0;
+    const ident=(hex,txt)=>hex?((txt?txt+' · ':'')+hex):(got?'車輛沒有送':'--');
+    const set=(id,t)=>{document.getElementById(id).textContent=t;};
+    set('cx-sig',got?x.sig:'--');
+    set('cx-vid',ident(x.vid,x.vid_text));
+    set('cx-pid',ident(x.pid,x.pid_text));
+    set('cx-500',got?`${fhex(x.r500_fault)} / ${fhex(x.r500_status)}`:'--');
+    set('cx-501',got?x.s501:'--');
+    set('cx-5f0',got?`${fhex(x.r5f0_flags)} / ${fhex(x.s5f0_1)} / ${x.s5f0_67}`:'--');
+    document.getElementById('cx-raw').innerHTML=got?fr.map(f=>{
+      const b=(f.d.match(/../g)||[]).map((h,i)=>(f.chg>>i&1)?`<span style="color:#db4">${h}</span>`:h).join(' ');
+      return `<div>${f.id}&nbsp; ${b} <span style="color:#555">×${f.n}</span></div>`;}).join(''):'--';
+  }
   // 0x508
   const s8=c.c508_status||0;
     // 我們送給車端的故障旗標，同樣列出是哪幾項而不是只給 hex
@@ -1300,6 +1390,8 @@ async function loadCfg(){
     document.getElementById('mqtt-topic').value=d.mqtt_topic_prefix||('tes/'+(d.device_id||'charger'));
     // 舊韌體沒有這個欄位，undefined 視為開啟（與韌體端預設一致）
     document.getElementById('mqtt-cmd').checked=(d.mqtt_cmd_enabled!==false);
+    document.getElementById('ha-box').style.display='esphome_enabled' in d?'':'none';
+    document.getElementById('esphome-en').checked=!!d.esphome_enabled;
     updateMqttCmdUI();
     const nu=d.notify_url||'';
     if(!nu){document.getElementById('nm-off').checked=true;}
@@ -1342,7 +1434,7 @@ async function loadCfg(){
 // 這個切分是可學習的（iOS 設定同一套），不是隨機的混合行為。
 const TOGGLE_KEY={
   cav:'auto_voltage', csta:'sta_enabled', cb:'beacon',
-  'mqtt-cmd':'mqtt_cmd_enabled',
+  'mqtt-cmd':'mqtt_cmd_enabled', 'esphome-en':'esphome_enabled',
   'sched-en':'sched_enabled', 'sched-stop-en':'sched_stop_en',
   'auto-start-en':'auto_start'
 };
@@ -1361,6 +1453,11 @@ function toggleConfirmMsg(id,val){
       +'\n\n若你用的是免帳號的公開 broker，對方可以用萬用字元列出所有在線裝置，'
       +'不需要知道你的 topic。'
       +'\n\n建議改用需要帳密的 broker 並使用 mqtts://。'
+      +'\n\n確定要開啟嗎？';
+  }
+  if(id==='esphome-en'&&val){
+    return '開啟後，同一個 WiFi 裡的 Home Assistant 可以開始和停止充電，不需要密碼。'
+      +'\n\nHome Assistant 的自動化也會真的啟動充電，離家前請確認充電槍和車輛的狀況。'
       +'\n\n確定要開啟嗎？';
   }
   if(id==='auto-start-en'&&val){
@@ -1472,7 +1569,7 @@ const CFG_ANCHOR={
   sta_enabled:'csta', beacon:'cb',
   stop_mode:'stop-mode-row', notify_url:'notify-mode-row',
   mqtt_broker_url:'mqtt-url', mqtt_topic_prefix:'mqtt-topic',
-  mqtt_cmd_enabled:'mqtt-cmd',
+  mqtt_cmd_enabled:'mqtt-cmd', esphome_enabled:'esphome-en',
   sched_enabled:'sched-en', sched_start_min:'sched-start',
   sched_stop_en:'sched-stop-en', sched_stop_min:'sched-stop',
   auto_start:'auto-start-en', psu_transport:'psu-transport-row',
@@ -1507,6 +1604,7 @@ function collectCfg(){
     mqtt_broker_url:document.getElementById('mqtt-url').value.trim(),
     mqtt_topic_prefix:document.getElementById('mqtt-topic').value.trim()||'tes/charger',
     mqtt_cmd_enabled:document.getElementById('mqtt-cmd').checked,
+    esphome_enabled:document.getElementById('esphome-en').checked,
     sched_enabled:document.getElementById('sched-en').checked,
     sched_start_min:timeToMin(document.getElementById('sched-start').value),
     sched_stop_en:document.getElementById('sched-stop-en').checked,
@@ -1643,11 +1741,24 @@ async function save(){
   }
 }
 
+function actMsg(t){const m=document.getElementById('act-msg');m.textContent=t;m.style.display=t?'block':'none';}
 async function act(url){
-  try{
-    const r=await fetch(url,{method:'POST'});
-    if(r.status===409&&url==='/start')showMsg('✗ 韌體更新中，更新完成前不能開始充電','err');
-  }catch(e){}
+  const start=url==='/start';actMsg('');
+  const btn=document.querySelector(start?'.b-start':'.b-stop');
+  if(lastState==='idle'?start:!start)setPending(btn,start?'啟動中…':'停止中…');   // 狀態不會變的不顯示處理中
+  // 開始只送一次；停止送到為止（最多 4 次），重複送沒有副作用
+  for(let n=start?1:4;n;n--){
+    try{
+      const r=await fetchT(url,3000,{method:'POST'});
+      if(r.status===409&&start){clearPending();actMsg('✗ 韌體更新中，更新完成前不能開始充電');return;}
+      if(!r.ok)throw 0;
+      pollFastUntil=Date.now()+5000;pollSoon(0);
+      return;
+    }catch(e){}
+  }
+  clearPending();
+  actMsg(start?'✗ 沒有收到回應，請看狀態再決定要不要重按':'✗ 停止沒有送到，請再按一次或按機器上的按鍵');
+  pollSoon(0);
 }
 
 // ── 韌體更新：線上、上傳共用 ───────────────────────────────────────────────
@@ -2495,11 +2606,12 @@ function openMqttMonitor(){
   if(mqttMonitorUrl)window.open(mqttMonitorUrl,'_blank');
 }
 
-loadCfg();
-loadHistory();
-loadMqttLink();
-poll();
-setInterval(poll,1000);
+// 先要狀態和設定，看得到、按得到了再載紀錄。全部同時送只會互相排隊
+(async()=>{
+  await Promise.all([pollLoop(),loadCfg()]);
+  await loadHistory();
+  loadMqttLink();
+})();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 </script>
 </body>

@@ -8,7 +8,7 @@
 // Max 4 subscribers. Payload is fixed-size to avoid dynamic allocation.
 
 typedef enum {
-    EVT_TES_STATE_CHANGED = 0,
+    EVT_TES_STATE_CHANGED = 0,  // payload[0] = 新狀態，payload[1] = 那一拍的 SOC（回到 IDLE 後快照裡的 SOC 已清成 0）
     EVT_TES_SOC_UPDATED,
     EVT_TES_FAULT,
     EVT_TES_CHARGE_COMPLETE,

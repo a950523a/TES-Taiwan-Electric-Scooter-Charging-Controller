@@ -137,30 +137,47 @@ async function pollDevice(d){
 let autoJump=!new URLSearchParams(location.search).has('list');
 
 async function scan(){
-  const firstScan=autoJump;autoJump=false;
   const btn=document.getElementById('rescan');
   const sub=document.getElementById('sub');
   btn.disabled=true;btn.textContent='搜尋中…';
+  let firstLook=true;
   sub.textContent='搜尋區域網路上的裝置…';
-  document.getElementById('list').innerHTML='';
   try{
-    const d=await(await fetch('/devices')).json();
-    devices=d.devices||[];
-    // 本機排最前面，其餘依名稱排序
-    devices.sort((a,b)=>(b.self?1:0)-(a.self?1:0)||String(a.name).localeCompare(String(b.name)));
-    if(firstScan&&devices.length===1&&devices[0].self){
-      sub.textContent='只找到本機，進入控制介面…';
-      location.replace('/control');
-      return;
+    // 韌體手上的清單先拿來用（立刻有東西看），它在背景更新的話等一下再問一次。
+    // 舊韌體不認得 fast，會自己等 2 秒才回，沒有 scanning 欄位
+    let d;
+    for(let n=0;;n++){
+      d=await(await fetch('/devices?fast=1')).json();
+      if(showList(d,firstLook))return;
+      firstLook=false;
+      if(!d.scanning||n>=8)break;
+      await new Promise(r=>setTimeout(r,500));
     }
-    sub.textContent=`找到 ${devices.length} 台裝置`;
-    render(devices);
   }catch(e){
     sub.innerHTML='<span class="err">✗ 搜尋失敗</span>';
-    document.getElementById('list').innerHTML=
+    if(!devices.length)document.getElementById('list').innerHTML=
       '<div class="empty err">無法取得裝置清單</div>';
   }
   btn.disabled=false;btn.textContent='↻ 重新搜尋';
+}
+
+// 回傳 true = 已經跳到控制頁
+function showList(d,first){
+    const sub=document.getElementById('sub');
+    const before=devices.map(x=>x.id+x.ip+x.name).join();
+    devices=d.devices||[];
+    // 本機排最前面，其餘依名稱排序
+    devices.sort((a,b)=>(b.self?1:0)-(a.self?1:0)||String(a.name).localeCompare(String(b.name)));
+    // 搜尋過（known）而且只有自己才跳；第一次搜尋還沒做完就等下一次回應。舊韌體沒有這兩個欄位＝已經搜尋完
+    if(autoJump&&(d.known!==false||!d.scanning)&&devices.length===1&&devices[0].self){
+      sub.textContent='只找到本機，進入控制介面…';
+      location.replace('/control');
+      return true;
+    }
+    if(!d.scanning)autoJump=false;
+    sub.textContent=d.scanning?'搜尋區域網路上的裝置…':`找到 ${devices.length} 台裝置`;
+    if(first||before!==devices.map(x=>x.id+x.ip+x.name).join())render(devices);
+    return false;
 }
 
 scan();

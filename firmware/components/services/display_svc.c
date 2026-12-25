@@ -6,6 +6,7 @@
 #include "services/display_svc.h"
 #include "services/config_svc.h"
 #include "services/network_svc.h"
+#include "services/mqtt_svc.h"
 #include "drivers/display_driver.h"
 #include "drivers/led_driver.h"
 #include "drivers/psu_driver.h"
@@ -661,6 +662,11 @@ static void fault_src_text(uint8_t src, uint16_t ctx_a, uint16_t ctx_b, const ch
         *l1 = L("Car contactor open", ZH("車輛接觸器沒閉合"));
         *l2 = L("Vehicle-side issue", ZH("車輛端的問題")); break;
     case FAULT_SRC_PSU_LOST:
+        // ctx_b 0x8000 = 連線還在、但電源沒有輸出（tes_sm.c check_no_current，2026-12-08；量測節點或聯明）
+        if (ctx_b & 0x8000u) {
+            *l1 = L("PSU no output",      ZH("電源沒有輸出"));
+            *l2 = L("Check outlet / PSU", ZH("檢查插座與電源")); break;
+        }
         *l1 = L("PSU disconnected",   ZH("電源斷線"));
         *l2 = L("Check PSU power / link", ZH("檢查電源與連線")); break;
     case FAULT_SRC_BMS_FAULT:
@@ -711,6 +717,9 @@ static void fault_detail(const tes_snapshot_t *s, char *buf, size_t bufsz)
     case FAULT_SRC_PRECHARGE_TIMEOUT:
         snprintf(buf, bufsz, "CP %.1fV  st:0x%02X", a / 10.0f, (unsigned)b); break;
     case FAULT_SRC_PSU_LOST:
+        if (b & 0x8000u) {
+            snprintf(buf, bufsz, "0A for 10s, car %.1fA", (b & 0x7FFFu) / 10.0f); break;
+        }
         snprintf(buf, bufsz, "after %us of charging", (unsigned)a); break;
     case FAULT_SRC_BMS_FAULT: {
         // 0x500 byte0 的位元名稱（TES-0D-02-01 表 16）。多個同時成立時只顯示
@@ -752,7 +761,46 @@ static bool fault_showing(const tes_snapshot_t *snap)
             (snap->fault_latched || snap->fault_source != FAULT_SRC_NONE));
 }
 
-static void render_fault(const tes_snapshot_t *snap)
+// WiFi 圖示：狀態畫面與故障畫面標題列的右上角，範圍 x 112–127、y 1–13（標題列底線在 y 15）
+//   連著路由器：三格訊號柱（RSSI ≥ −60 三格、≥ −70 兩格、其他一格；實心＝有、空框＝沒有）
+//   有存 WiFi、還沒連上（掃描、連線、重試空檔都算，熱點同時開著也一樣）：轉圈
+//   沒連上但熱點開著：「AP」；都沒有：三格空框
+//   MQTT 遠端連線中：右上角再加 2×2 小點
+// RSSI 每秒問一次 WiFi 驅動就好（畫面 50 ms 重畫一次）
+static void draw_wifi(uint32_t now)
+{
+    static const uint8_t bar_h[3] = { 4, 7, 10 };
+    static uint32_t s_rssi_at;
+    static int      s_bars = -1;          // -1 = 沒連上路由器
+    if (s_rssi_at == 0 || now - s_rssi_at >= 1000u) {
+        int8_t rssi;
+        s_bars = network_svc_get_rssi(&rssi) ? (rssi >= -60 ? 3 : rssi >= -70 ? 2 : 1) : -1;
+        s_rssi_at = now ? now : 1;
+    }
+    if (s_bars < 0 && network_svc_is_searching()) {
+        // 搜尋中：8 個 2×2 點繞中心（訊號柱範圍的中央）順時針走，亮目前這格和後面兩格。
+        // 每格 125 ms、一圈 1 秒；畫面本來就每 50 ms 重畫，不另外加快
+        static const int8_t px[8] = { 0, 3, 4, 3, 0, -3, -4, -3 };
+        static const int8_t py[8] = { -4, -3, 0, 3, 4, 3, 0, -3 };
+        uint32_t f = now / 125u;
+        for (uint32_t k = 0; k < 3; k++) {
+            int p = (int)((f + 8u - k) % 8u);
+            display_driver_draw_box(117 + px[p], 7 + py[p], 2, 2);
+        }
+    } else if (s_bars < 0 && network_svc_is_ap_mode()) {
+        display_driver_font_small();
+        display_driver_draw_str(114, 11, "AP");
+    } else {
+        for (int i = 0; i < 3; i++) {
+            int x = 113 + i * 4, h = bar_h[i], y = 13 - h;
+            if (i < s_bars) display_driver_draw_box(x, y, 3, h);
+            else            display_driver_draw_frame(x, y, 3, h);
+        }
+    }
+    if (mqtt_svc_is_connected()) display_driver_draw_box(126, 1, 2, 2);
+}
+
+static void render_fault(const tes_snapshot_t *snap, uint32_t now)
 {
     char buf[24], detail[26];
     const char *l1, *l2;
@@ -764,8 +812,9 @@ static void render_fault(const tes_snapshot_t *snap)
     if (lang_zh()) {
         // 中文：標題、兩行說明各 12 px，數值與故障碼用英數小字
         header("", emerg ? ZH("緊急停止") : ZH("故障停止"));
+        draw_wifi(now);
         display_driver_font_small();
-        display_driver_draw_str(104, 10, buf);
+        display_driver_draw_str(86, 10, buf);   // 故障碼放在 WiFi 圖示左邊
         display_driver_font_zh();
         display_driver_draw_utf8(0, 29, l1);
         display_driver_draw_utf8(0, 42, l2);
@@ -778,6 +827,7 @@ static void render_fault(const tes_snapshot_t *snap)
     display_driver_font_bold();
     display_driver_draw_str(0, 12, emerg ? "EMERGENCY" : "FAULT STOP");
     display_driver_draw_hline(0, 15, 128);
+    draw_wifi(now);
     // 先講「發生什麼事」和「怎麼辦」，故障碼降級成最後一行的參考值
     display_driver_font_medium();
     display_driver_draw_str(0, 27, l1);
@@ -811,15 +861,16 @@ static bool anim_on(uint8_t which)   // which = OLED_ANIM_BATTERY / OLED_ANIM_AR
     return a == OLED_ANIM_BOTH || a == which;
 }
 
-// 電池圖示：外框 24×10 在標題列右邊，5 格。從 SOC 對應的格數開始，每 0.4 秒多填一格，填滿再回來
+// 電池圖示：外框 24×11 在標題列右邊、WiFi 圖示左邊（x 85–110），5 格。
+// 從 SOC 對應的格數開始，每 0.4 秒多填一格，填滿再回來
 static void draw_battery(int soc, uint32_t f)
 {
-    display_driver_draw_frame(101, 2, 24, 11);
-    display_driver_draw_box(125, 5, 2, 5);
+    display_driver_draw_frame(85, 2, 24, 11);
+    display_driver_draw_box(109, 5, 2, 5);
     int base = soc / 20; if (base > 4) base = 4;
     int n = base + (int)((f / 4) % (uint32_t)(6 - base));
     if (n > 5) n = 5;
-    for (int i = 0; i < n; i++) display_driver_draw_box(103 + i * 4, 4, 3, 7);
+    for (int i = 0; i < n; i++) display_driver_draw_box(87 + i * 4, 4, 3, 7);
 }
 
 // 一排 > 往右流：間距 8 px，每格前進 2 px
@@ -840,6 +891,7 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     bool arrows   = charging && anim_on(OLED_ANIM_ARROWS);
 
     header(state_name(snap->state), state_name(snap->state));
+    draw_wifi(now);
     if (charging && anim_on(OLED_ANIM_BATTERY)) draw_battery(snap->soc, f);
 
     // 行 2：電壓／電流；開了箭頭動畫就在下面多一排箭頭，行 3 與底行往下移
@@ -909,6 +961,23 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     else
         snprintf(buf, sizeof(buf), "REQ: --V --A");
     display_driver_draw_str(0, ybot, buf);
+    // 充電中、有剩餘時間、時鐘已對過（NTP）：右下角的按鍵提示換成預計完成時刻
+    //（現在時間＋剩餘時間，跟倒數同一個來源）。時鐘沒對過就照舊顯示提示。
+    time_t t = time(NULL);
+    if (charging && snap->timer_running && snap->remaining_seconds > 0 && t > 1600000000) {
+        time_t eta = t + (time_t)snap->remaining_seconds;
+        struct tm tm;
+        localtime_r(&eta, &tm);
+        if (lang_zh()) {
+            snprintf(buf, sizeof(buf), "%02d:%02d%s", tm.tm_hour, tm.tm_min, ZH("完成"));
+            display_driver_font_zh();
+            display_driver_draw_utf8(128 - display_driver_utf8_width(buf), 63, buf);
+        } else {
+            snprintf(buf, sizeof(buf), "ETA %02d:%02d", tm.tm_hour, tm.tm_min);
+            display_driver_draw_str(128 - 5 * (int)strlen(buf), ybot, buf);
+        }
+        return;
+    }
     if (lang_zh()) {
         display_driver_font_zh();
         display_driver_draw_utf8(128 - display_driver_utf8_width(ZH("長按:設定")), 63, ZH("長按:設定"));
@@ -1449,8 +1518,9 @@ void display_svc_tick(void)
     uint32_t now = platform_tick_ms();
 
     // 這一輪的摘要：CHARGING 期間一直記，回到 IDLE 時快照裡的時長、電量已經歸零
+    // SOC 在 ENDING 也記（2026-12-10）：SOC 到目標的那一拍狀態機就進 ENDING，只記 CHARGING 會少 1%（充到 100 顯示 99）
+    if ((snap.state == TES_STATE_CHARGING || snap.state == TES_STATE_ENDING) && snap.soc != 0) s_done_soc = snap.soc;
     if (snap.state == TES_STATE_CHARGING) {
-        s_done_soc = snap.soc;
         s_done_el  = snap.elapsed_seconds;
         if (snap.energy_wh > 0.0f) s_done_wh = snap.energy_wh;
         s_done_dismissed = false;
@@ -1506,7 +1576,7 @@ void display_svc_tick(void)
             uint32_t k = (now / 60000u) % 4u;
             display_driver_set_offset(ox[k], oy[k]);
         }
-        if (fault_showing(&snap)) render_fault(&snap);
+        if (fault_showing(&snap)) render_fault(&snap, now);
         else if (done)            render_done(now);
         else                      render_status(&snap, now);
         display_driver_set_offset(0, 0);

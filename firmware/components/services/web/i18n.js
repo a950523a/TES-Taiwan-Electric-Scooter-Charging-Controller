@@ -158,6 +158,16 @@
     'https://ntfy.sh/your-topic 或任意 Webhook URL': 'https://ntfy.sh/your-topic or any webhook URL',
     '📡 MQTT 遠端監控': '📡 MQTT remote monitoring', 'Broker URL（空白 = 停用）': 'Broker URL (empty = disabled)',
     'mqtts://帳號:密碼@xxxx.emqxsl.com:8883': 'mqtts://user:pass@xxxx.emqxsl.com:8883',
+    '本機': 'This unit', '啟動中…': 'Starting…', '停止中…': 'Stopping…', '重新連線中…': 'Reconnecting…',
+    '✗ 沒有收到回應，請看狀態再決定要不要重按': '✗ No reply. Check the status before pressing again',
+    '✗ 停止沒有送到，請再按一次或按機器上的按鍵': '✗ Stop was not delivered. Press again, or use the button on the charger',
+    '🏠 智慧家庭（Home Assistant）': '🏠 Smart home (Home Assistant)', '加入 Home Assistant（ESPHome）': 'Add to Home Assistant (ESPHome)',
+    '打開後，Home Assistant 會自動發現這台充電樁，加入後是一個「充電」開關：充電中是開，待機是關，也能從那裡開始和停止充電。':
+      'When on, Home Assistant discovers this charger by itself. It appears as one switch: on while charging, off when idle; it can also start and stop charging.',
+    '沒有自動出現時：設定 → 裝置與服務 → 新增整合 → ESPHome，主機填這台的 IP 位址，連接埠 6053，加密金鑰留空。':
+      'If it does not show up: Settings → Devices & services → Add integration → ESPHome, enter this charger\'s IP address, port 6053, and leave the encryption key empty.',
+    '開啟後，同一個 WiFi 裡的 Home Assistant 可以開始和停止充電，不需要密碼。': 'When on, Home Assistant on the same WiFi can start and stop charging without a password.',
+    'Home Assistant 的自動化也會真的啟動充電，離家前請確認充電槍和車輛的狀況。': 'Home Assistant automations will really start charging: check the plug and the vehicle before you leave.',
     '允許透過 MQTT 遠端啟停充電': 'Allow remote start/stop over MQTT', '⚠️ 開啟後，': '⚠️ When on, ',
     '任何能對這個 broker 發佈訊息的人': 'anyone who can publish to this broker',
     '都能啟動或停止你的充電器。': ' can start or stop your charger.', '在': 'On ', '免帳號的公開 broker': 'a public broker without accounts',
@@ -244,6 +254,10 @@
     '車輛參數': 'Vehicle parameters', '序列號': 'Sequence', '最大充電時間': 'Max charge time', '預估結束時間': 'Estimated end',
     '車輛緊急': 'Vehicle emergency', '緊急旗標': 'Emergency flags', '緊急停止請求 (bit0)': 'Emergency stop request (bit0)',
     '熔接異常 (bit1)': 'Welding fault (bit1)', '本次最大充電電流': 'Max current this session', '車輛製造商編號': 'Vehicle maker ID',
+    '標準以外（車輛辨識）': 'Outside the standard (vehicle ID)', '特徵碼': 'Signature', '車輛標識 (0x580/581)': 'Vehicle ID (0x580/581)',
+    '協議標識 (0x582/583)': 'Protocol ID (0x582/583)', '0x500 預備位元': '0x500 reserved bits', '0x501 備用 (byte 6-7)': '0x501 spare (bytes 6-7)',
+    '0x5F0 預備／備用': '0x5F0 reserved / spare', '車輛沒有送': 'Not sent by the vehicle',
+    '原始訊框（最近一次連線，黃色＝有變動的位元組）': 'Raw frames (last connection; yellow = bytes that changed)',
     '充電樁狀態': 'Charger status', '停止控制 (bit0)': 'Stop control (bit0)', '裝置狀態 (bit1)': 'Device state (bit1)', '電子鎖 (bit2)': 'Lock (bit2)',
     '可提供電壓 (VLIM)': 'Available voltage (VLIM)', '可提供電流 (I_MX)': 'Available current (I_MX)', '異常判定電壓上限 (VLIM2)': 'Fault detection voltage (VLIM2)',
     '充電樁參數': 'Charger parameters', '額定功率': 'Rated power', '實際輸出電壓': 'Actual voltage', '實際輸出電流': 'Actual current',
@@ -277,7 +291,9 @@
     '把充電槍拔起來重新插到底並鎖固；若 CP 電壓一直是 0 V，檢查 CP 線路。': 'Unplug, plug the connector fully in and lock it; if CP stays at 0 V, check the CP wiring.',
     '車輛的接觸器沒有閉合': 'Vehicle contactor did not close', '等了 {} 秒，車輛仍回報接觸器開路（狀態 0x{}）。': 'After {} s the vehicle still reports its contactor open (status 0x{}).',
     '這是車輛端的狀況。確認電池溫度、SOC 是否在可充電範圍，或查看車輛儀表板的訊息。': 'This is on the vehicle side. Check battery temperature and SOC are in range, or the dashboard messages.',
-    '電源供應器斷線': 'PSU disconnected', '充電進行 {} 秒後與 PSU 失去通訊，已立即停止輸出。': 'Lost contact with the PSU after {} s of charging; output stopped at once.',
+    '電源供應器斷線': 'PSU disconnected', '電源沒有輸出': 'PSU has no output', '電源斷線或沒有輸出': 'PSU disconnected or no output',
+    '充電進行 {} 秒後，車輛要求 {} A，量到的電流卻連續 10 秒幾乎是 0 A，已停止充電。': 'After {} s of charging the vehicle asked for {} A but the measured current stayed near 0 A for 10 s: charging stopped.',
+    '檢查電源的插座有沒有電、電源有沒有輸出。旋鈕電源：旋鈕電壓要比電池電壓高；有接電流量測節點的話，也檢查它的接線方向。': 'Check the PSU outlet has power and the PSU is putting out. Knob PSU: its voltage must be above the battery voltage; with a current node, also check it is wired the right way round.', '充電進行 {} 秒後與 PSU 失去通訊，已立即停止輸出。': 'Lost contact with the PSU after {} s of charging; output stopped at once.',
     '檢查 PSU 電源是否正常；UART 模式檢查接線，ESP-NOW 模式檢查距離與配對狀態。': 'Check the PSU has power; in UART mode check the wiring, in ESP-NOW mode the distance and pairing.',
     '車輛判定供電異常': 'Vehicle reports a supply fault', '車輛電池異常': 'Vehicle battery fault', '車輛偵測到：': 'The vehicle detected: ',
     '車輛送出故障旗標 {}（未定義的位元）。': 'The vehicle sent fault flags {} (undefined bits).',
@@ -313,7 +329,7 @@
     '{} 次充電開始時控制器還沒對到網路時間，未計入': '{} sessions started before the clock was set and are not counted',
     '電費以電源效率 {}%、每度 {} 元換算，僅供參考': 'Cost at {}% PSU efficiency and NT${} per kWh — an estimate only',
     '這是充進電池的電量；在設定填入每度電價，可換算成大約的電費': 'Energy into the battery; enter a price per kWh in Settings for an approximate cost',
-    '開機 +{}': 'Boot +{}', '未完成': 'Incomplete', '尚無紀錄': 'No sessions yet',
+    '開機 +{}': 'Boot +{}', '{}（預計 {} 完成）': '{} (done at about {})','未完成': 'Incomplete', '尚無紀錄': 'No sessions yet',
     '此紀錄的曲線與詳細 Log 已隨控制器斷電清除，僅存摘要': 'This session\'s curve and log were lost at power-off; only the summary remains',
 
     // ── devices.html ──
@@ -411,6 +427,10 @@
   var CJK = /[　-〿一-鿿＀-￯]/;
   var norm = function (s) { return s.replace(/\s+/g, ' ').trim(); };
   var exact = {}, pats = [], subs = [], loose = [];
+  var ready = false;
+  function build() {   // 第一次要翻的時候才做：韌體版的對照表是另一個檔案（pack.py 拆的），載入順序在這個檔案之後
+  ready = true;
+  EN = EN || window.TES_EN || {};
   Object.keys(EN).forEach(function (k) {
     var n = norm(k);
     if (k.indexOf('{}') >= 0) {
@@ -426,6 +446,7 @@
     }
   });
   subs.sort(function (a, b) { return b[0].length - a[0].length; });   // 長的先換
+  }
 
   function fill(v, g) {
     if (typeof v === 'function') return v.apply(null, g);
@@ -435,6 +456,7 @@
 
   function tr(s) {
     if (!s || !CJK.test(s)) return s;
+    if (!ready) build();
     var lead = s.match(/^\s*/)[0], tail = s.match(/\s*$/)[0], n = norm(s);
     if (exact[n] !== undefined) {   // 原文前後已有空白時，譯文自己的前後空白不要再加一次
       var e = exact[n];
