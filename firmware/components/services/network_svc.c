@@ -2171,7 +2171,8 @@ static const char *psu_ble_action(const cJSON *in)
         uint8_t addr[7];
         const char *pass = cJSON_GetStringValue(cJSON_GetObjectItem(in, "pass"));
         if (!ble_id_parse(cJSON_GetStringValue(cJSON_GetObjectItem(in, "id")), addr)) return "bad id";
-        if (!pass || !pass[0] || strlen(pass) > CCB_PASS_MAX) return "bad password";
+        // 空白可以：有些控制板沒有設密碼，讓控制板自己決定收不收
+        if (!pass || strlen(pass) > CCB_PASS_MAX) return "bad password";
         // 只收掃描到的：名稱已經在那裡檢查過是支援的型號
         psu_ble_found_t f[PSU_BLE_FOUND_MAX];
         int n = psu_ble_found(f, PSU_BLE_FOUND_MAX), k = 0;

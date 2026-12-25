@@ -10,7 +10,7 @@ static int s_n;
 
 // ── 假的控制板 ──
 typedef struct {
-    float v, a; int group; uint8_t can, state; const char *pass;
+    float v, a; int group; uint8_t can, state; const char *pass; bool authed;
     bool ignore_set, mute, no_ff;
     int n_a8, n_power, last_power; uint32_t last_a8_ms, next_fb;
 } board_t;
@@ -45,7 +45,8 @@ static void run(ccb_t *c, board_t *b, uint32_t ms)
         if (n) {
             if (tx[0] == 0xEE) { uint8_t i[20] = { 0xEE, 1, 2, 3, 4, 5, 6, 32, 0x02, 0x23 }; ccb_on_notify(c, i, 20, T); }
             if (tx[0] == 0xFF && !b->no_ff) {
-                bool ok = n == 1 || (n - 1 == strlen(b->pass) && memcmp(tx + 1, b->pass, n - 1) == 0);
+                bool ok = b->authed || (n - 1 == strlen(b->pass) && memcmp(tx + 1, b->pass, n - 1) == 0);
+                b->authed = ok;
                 ccb_on_notify(c, rx, ff(b, rx, ok), T);
             }
             if (tx[0] == 0xA8) {
@@ -60,7 +61,7 @@ static void run(ccb_t *c, board_t *b, uint32_t ms)
 }
 
 static board_t fresh(void) { return (board_t){ .v = 84.0f, .a = 10.0f, .group = 2, .can = 1, .pass = "1234" }; }
-static void up(ccb_t *c, board_t *b) { ccb_on_connect(c, T); run(c, b, 1500); }
+static void up(ccb_t *c, board_t *b) { b->authed = false; ccb_on_connect(c, T); run(c, b, 1500); }
 
 int main(void)
 {
@@ -148,6 +149,9 @@ int main(void)
     ccb_on_disconnect(&c, CCB_ERR_NONE); OK(c.state == CCB_AUTH_FAILED);
     ccb_on_connect(&c, T); OK(c.drop && c.state == CCB_AUTH_FAILED);
     ccb_set_password(&c, "1234"); up(&c, &b); OK(c.state == CCB_READY && c.err == CCB_ERR_NONE);
+    // 沒有設密碼的控制板：空白密碼可以登入；有設密碼的，空白一樣被拒
+    b = fresh(); b.pass = ""; ccb_init(&c, ""); up(&c, &b); OK(c.state == CCB_READY && c.d.live_ok);
+    b = fresh(); ccb_init(&c, ""); up(&c, &b); OK(c.state == CCB_AUTH_FAILED && c.err == CCB_ERR_AUTH);
 
     // 登入沒回應
     b = fresh(); b.no_ff = true; ccb_init(&c, "1234"); up(&c, &b); run(&c, &b, 4000); OK(c.drop && c.err == CCB_ERR_LOGIN_TMO);

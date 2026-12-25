@@ -2622,7 +2622,7 @@ const BLE_ST=['還沒選裝置','連線中…','登入中…','已連線','密�
 const BLE_ERR=['','密碼錯誤：重新搜尋並輸入正確的密碼','登入沒有回應','沒有收到有效讀值','設定寫入後讀不回來','目標電壓低於控制板的下限'];
 const BLE_API_ERR={'charging — stop first':'充電中，請先停止','unplug the vehicle first':'請先拔掉充電槍','supply not ready':'電源還沒連上',
   'voltage out of range':'電壓超出控制板範圍','current out of range':'電流要在 1～15 A 之間，而且不超過控制板上限',
-  'bad password':'密碼不能空白，最多 32 個字元','device not in the scan list':'請重新搜尋裝置'};
+  'bad password':'密碼最多 32 個字元','device not in the scan list':'請重新搜尋裝置'};
 let bleTimer=null,bleFoundKey='';
 
 function bleMsg(t,bad){const m=document.getElementById('ble-msg');m.textContent=t;m.style.color=bad?'#f55':'#4d4';}
@@ -2657,7 +2657,7 @@ function renderBle(b){
     b.found.forEach(f=>{
       const row=document.createElement('div');row.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px';
       const nm=document.createElement('span');nm.textContent=`${f.name} (${f.rssi}dBm)`;nm.style.cssText='flex:1;min-width:140px;font-size:.85em';
-      const pw=document.createElement('input');pw.type='password';pw.maxLength=32;pw.placeholder='裝置密碼';pw.autocomplete='off';pw.style.width='130px';
+      const pw=document.createElement('input');pw.type='password';pw.maxLength=32;pw.placeholder='密碼（沒有就留空）';pw.autocomplete='off';pw.style.width='170px';
       const bt=document.createElement('button');bt.className='b-scan';bt.textContent='連線';
       bt.onclick=async()=>{if(await bleAct({action:'select',id:f.id,pass:pw.value}))pw.value='';};
       row.append(nm,pw,bt);box.append(row);
