@@ -48,7 +48,7 @@ typedef struct {
     uint32_t live_ms;          // 最後一筆有效讀值的時間
     uint8_t  board_state;      // 控制板狀態碼
     bool     can_ok;           // 控制板與模組的 CAN 通訊
-    float    v, a, temp_c, in_v;
+    float    v, a, temp_c, in_v, in_a;
     uint8_t  fault[8];
     // ── 裝置與設定 ──
     bool     info_known;
@@ -58,6 +58,7 @@ typedef struct {
     uint8_t  group;            // 使用中的快捷組 1–4
     uint16_t set_v_cv, set_i_ca;            // 讀回的設定值
     uint16_t i_min_ca, i_max_ca, v_min_cv, v_max_cv;
+    uint16_t p_limit_w;        // 控制板上設定的最大功率，只讀不寫；0 = 沒有限制或讀不到
 } ccb_data_t;
 
 typedef struct {
@@ -78,7 +79,7 @@ typedef struct {
     uint16_t    sent_v_cv, sent_i_ca;
     uint32_t    write_ms, read_ms, unconf_ms, raise_ms, recheck_ms;
     bool        confirmed;
-    // 開關輸出（只有工作台測試用；狀態機不用，見檔頭）
+    // 開關輸出（使用者手動；狀態機不用，見檔頭）
     int8_t      power_req;     // -1 無、0 關、1 開
     uint32_t    n_writes;      // 寫了幾次設定（看會不會太常寫）
 } ccb_t;
@@ -92,7 +93,8 @@ void ccb_on_notify    (ccb_t *c, const uint8_t *p, size_t n, uint32_t now_ms);
 // 目標設定（0.01 V、0.01 A）。每 tick 呼叫都行，值沒變不會重送。v_cv = 0 = 不改電壓
 void ccb_set_target   (ccb_t *c, uint16_t v_cv, uint16_t i_ca);
 void ccb_clear_target (ccb_t *c);                          // 不再管設定值；控制板留在目前的值
-void ccb_request_power(ccb_t *c, bool on);
+void ccb_request_power(ccb_t *c, bool on);                  // 送一次，斷線就作廢
+bool ccb_output_off   (uint8_t board_state);               // 控制板回報輸出已關閉
 // 目標已寫入而且讀回相符（沒有目標時 = 已登入且讀得到值）
 bool ccb_target_ok    (const ccb_t *c);
 
@@ -102,6 +104,10 @@ size_t ccb_tick       (ccb_t *c, uint32_t now_ms, uint8_t *out);
 // 要求值 → 實際寫進去的值：電流往下取到 0.5 A 一階（不超過車端請求）、不低於下限；電壓往下取到 0.1 V
 uint16_t ccb_quantize_i(const ccb_data_t *d, uint16_t i_ca);
 uint16_t ccb_quantize_v(const ccb_data_t *d, uint16_t v_cv);   // 0 = 低於控制板下限，不能設
+
+// 可用功率（W，DC 輸出）：AC 電壓 × 插座電流上限 × 效率，和控制板設定的最大功率取小。0 = 兩個都不限
+// outlet_da：插座電流上限 0.1 A，0 = 專用迴路不限。AC 電壓讀不到時當 110 V 算（往少的方向）
+uint16_t ccb_power_w(float in_v, uint16_t outlet_da, uint16_t board_limit_w);
 
 bool ccb_name_supported(const char *name);
 const char *ccb_state_text(uint8_t board_state);   // 控制板狀態碼的中文說明

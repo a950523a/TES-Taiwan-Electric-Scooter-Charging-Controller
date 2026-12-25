@@ -8,6 +8,7 @@
 #define FF_LEN_MIN     207u    // 旗標＋39 個 float32（51 起）
 #define FF_FLOATS      51u
 #define STEP_I_CA      50u     // 電流一階 0.5 A
+#define CCB_AC_EFF     0.92f   // AC → DC 效率，取低一點：算出來的功率偏少
 #define MATCH_CENTI    6       // 讀回誤差 0.06 以內算相符
 
 static float rd_f32le(const uint8_t *p)
@@ -104,6 +105,7 @@ static void on_settings(ccb_t *c, const uint8_t *p, uint32_t now_ms)
     d->i_max_ca = centi(f[17]);
     d->v_min_cv = centi(f[18]);
     d->v_max_cv = centi(f[19]);
+    d->p_limit_w = isfinite(f[11]) && f[11] >= 1.0f && f[11] <= 60000.0f ? (uint16_t)f[11] : 0;
     d->settings_known = true;
     c->recheck_ms = now_ms;
     if (c->wait_read && c->read_sent) {
@@ -157,6 +159,8 @@ void ccb_on_notify(ccb_t *c, const uint8_t *p, size_t n, uint32_t now_ms)
         if (!c->d.can_ok || !sane(v, 1000.0f) || !sane(a, 500.0f)) return;
         c->d.temp_c = sane(t, 300.0f) ? t : 0.0f;
         c->d.in_v   = sane(iv, 1000.0f) ? iv : 0.0f;
+        float ia = rd_f32le(p + 51);
+        c->d.in_a   = sane(ia, 500.0f) ? ia : 0.0f;
         on_live(c, v, a, now_ms);
         return;
     }
@@ -171,6 +175,19 @@ void ccb_on_notify(ccb_t *c, const uint8_t *p, size_t n, uint32_t now_ms)
     default:
         return;
     }
+}
+
+uint16_t ccb_power_w(float in_v, uint16_t outlet_da, uint16_t board_limit_w)
+{
+    uint32_t p = 0;
+    if (outlet_da) {
+        // 斷路器看的是電流：電壓偏低照實測算，偏高也不多給。150 V 以下當 110 V 插座
+        float nominal = in_v >= 150.0f ? 220.0f : 110.0f;
+        float v = in_v >= 80.0f && in_v < nominal ? in_v : nominal;
+        p = (uint32_t)(v * outlet_da / 10.0f * CCB_AC_EFF);
+    }
+    if (board_limit_w && (p == 0 || board_limit_w < p)) p = board_limit_w;
+    return p > 65535u ? 65535u : (uint16_t)p;
 }
 
 uint16_t ccb_quantize_i(const ccb_data_t *d, uint16_t i_ca)
@@ -206,6 +223,8 @@ void ccb_clear_target(ccb_t *c)
 }
 
 void ccb_request_power(ccb_t *c, bool on) { c->power_req = on ? 1 : 0; }
+
+bool ccb_output_off(uint8_t s) { return s == 4 || s == 43; }
 
 // 目標換算成要寫的值；false = 現在不能寫（還沒讀到設定、或電壓低於下限）
 static bool target_values(const ccb_t *c, uint16_t *v, uint16_t *i)
@@ -321,6 +340,7 @@ size_t ccb_tick(ccb_t *c, uint32_t now, uint8_t *out)
             return put(c, now, out, b, 1 + l);
         }
     case CCB_READY: {
+        // 只會寫 A8（電壓、電流）和 A6（手動開關輸出）；其他設定一律不碰
         size_t n = tick_control(c, now, out);
         if (n || c->drop) return n;
         if (c->power_req >= 0) {

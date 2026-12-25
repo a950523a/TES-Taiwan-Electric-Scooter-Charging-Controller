@@ -2104,6 +2104,8 @@ static esp_err_t handle_get_psu_ble(httpd_req_t *req)
     cJSON_AddBoolToObject  (o, "selected",  cfg->ble_set);
     cJSON_AddStringToObject(o, "name",      cfg->ble_name);
     cJSON_AddBoolToObject  (o, "control",   cfg->ble_control);
+    cJSON_AddBoolToObject  (o, "own_12v",   cfg->ble_own12v);
+    cJSON_AddNumberToObject(o, "outlet_a",  cfg->ble_outlet_da / 10.0);
     cJSON_AddBoolToObject  (o, "scanning",  i.scanning);
     cJSON_AddNumberToObject(o, "state",     i.state);        // psu_ble_state_t
     cJSON_AddNumberToObject(o, "err",       i.err);          // ccb_err_t
@@ -2118,12 +2120,16 @@ static esp_err_t handle_get_psu_ble(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "a",      i.d.a);
         cJSON_AddNumberToObject(o, "temp_c", i.d.temp_c);
         cJSON_AddNumberToObject(o, "in_v",   i.d.in_v);
+        cJSON_AddNumberToObject(o, "in_a",   i.d.in_a);
+        cJSON_AddBoolToObject  (o, "output_off", ccb_output_off(i.d.board_state));
+        cJSON_AddNumberToObject(o, "pmax_w", ccb_power_w(i.d.in_v, cfg->ble_outlet_da, i.d.p_limit_w));   // 0 = 不限
         cJSON_AddStringToObject(o, "board",  ccb_state_text(i.d.board_state));
     }
     if (i.d.info_known) cJSON_AddNumberToObject(o, "fw", i.d.fw_x100 / 100.0);
     if (i.d.settings_known) {
         cJSON_AddNumberToObject(o, "set_v", i.d.set_v_cv / 100.0);
         cJSON_AddNumberToObject(o, "set_a", i.d.set_i_ca / 100.0);
+        cJSON_AddNumberToObject(o, "board_w", i.d.p_limit_w);    // 控制板上的最大功率，只讀
         cJSON_AddNumberToObject(o, "v_min", i.d.v_min_cv / 100.0);
         cJSON_AddNumberToObject(o, "v_max", i.d.v_max_cv / 100.0);
         cJSON_AddNumberToObject(o, "a_max", (i.d.i_max_ca < CCB_CTRL_I_MAX_CA ? i.d.i_max_ca : CCB_CTRL_I_MAX_CA) / 100.0);
@@ -2191,6 +2197,29 @@ static const char *psu_ble_action(const cJSON *in)
         if (cJSON_IsTrue(on) && !config_svc_get()->ble_set) return "no device selected";
         if (config_svc_set_ble_control(cJSON_IsTrue(on)) != ESP_OK) return "save failed";
         psu_driver_set_ble_control(cJSON_IsTrue(on));
+        return NULL;
+    }
+    if (!strcmp(act, "own_12v")) {
+        const cJSON *on = cJSON_GetObjectItem(in, "on");
+        if (!cJSON_IsBool(on)) return "need on:true|false";
+        return config_svc_set_ble_own12v(cJSON_IsTrue(on)) == ESP_OK ? NULL : "save failed";
+    }
+    if (!strcmp(act, "power")) {
+        const cJSON *on = cJSON_GetObjectItem(in, "on");
+        if (!cJSON_IsBool(on)) return "need on:true|false";
+        if (!psu_ble_get().ready) return "supply not ready";
+        // 控制器的 12 V 從同一條輸出降壓而來時，關輸出 = 自己斷電，也就沒辦法再用藍牙打開
+        if (!cJSON_IsTrue(on) && !config_svc_get()->ble_own12v) return "controller is powered by this supply";
+        if (g_adc_cp_voltage > 1.0f) return "unplug the vehicle first";
+        psu_ble_power(cJSON_IsTrue(on));
+        return NULL;
+    }
+    if (!strcmp(act, "outlet")) {
+        const cJSON *a = cJSON_GetObjectItem(in, "a");
+        if (!cJSON_IsNumber(a) || !(a->valuedouble == 0 || (a->valuedouble >= 5 && a->valuedouble <= 63))) return "outlet out of range";
+        uint16_t da = (uint16_t)(a->valuedouble * 10.0 + 0.5);
+        if (config_svc_set_ble_outlet(da) != ESP_OK) return "save failed";
+        psu_driver_set_ble_outlet(da);
         return NULL;
     }
     if (!strcmp(act, "test")) {

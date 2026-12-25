@@ -12,7 +12,7 @@ static int s_n;
 typedef struct {
     float v, a; int group; uint8_t can, state; const char *pass; bool authed;
     bool ignore_set, mute, no_ff;
-    int n_a8, n_power, last_power; uint32_t last_a8_ms, next_fb;
+    float plim; int n_a8, n_other, n_power, last_power; uint32_t last_a8_ms, next_fb;
 } board_t;
 
 static void wf(uint8_t *p, float f) { memcpy(p, &f, 4); }
@@ -23,7 +23,7 @@ static size_t ff(const board_t *b, uint8_t *o, bool login)
     o[0] = 0xFF; o[1] = login; o[2] = 1; o[31] = (uint8_t)b->group;
     for (int g = 0; g < 4; g++) { wf(o + 51 + 8 * g, 80.0f + g); wf(o + 55 + 8 * g, 3.0f + g); }
     wf(o + 51 + 8 * (b->group - 1), b->v); wf(o + 55 + 8 * (b->group - 1), b->a);
-    wf(o + 51 + 64, 1.0f); wf(o + 51 + 68, 50.0f); wf(o + 51 + 72, 71.0f); wf(o + 51 + 76, 101.0f);
+    wf(o + 51 + 44, b->plim); wf(o + 51 + 64, 1.0f); wf(o + 51 + 68, 50.0f); wf(o + 51 + 72, 71.0f); wf(o + 51 + 76, 101.0f);
     return 207;
 }
 
@@ -31,7 +31,7 @@ static size_t fb(const board_t *b, uint8_t *o, float v, float a)
 {
     memset(o, 0, 99);
     o[0] = 0xFB; o[1] = b->state; o[3] = b->can;
-    wf(o + 31, v); wf(o + 35, a); wf(o + 43, 31.0f); wf(o + 47, 220.0f);
+    wf(o + 31, v); wf(o + 35, a); wf(o + 43, 31.0f); wf(o + 47, 220.0f); wf(o + 51, 3.5f);
     return 99;
 }
 
@@ -55,6 +55,8 @@ static void run(ccb_t *c, board_t *b, uint32_t ms)
                 if (!b->ignore_set) { b->v = (tx[4] << 8 | tx[5]) / 100.0f; b->a = (tx[8] << 8 | tx[9]) / 100.0f; }
             }
             if (tx[0] == 0xA6) { b->n_power++; b->last_power = tx[1]; }
+            if (tx[0] != 0xA6 && tx[0] != 0xA8 && tx[0] != 0xFF && tx[0] != 0xEE && tx[0] != 0xA0) b->n_other++;
+            OK(b->n_other == 0);       // 只准寫電壓電流與開關：不改最大功率和其他設定
         }
         if (!b->mute && T >= b->next_fb) { b->next_fb = T + 1000; ccb_on_notify(c, rx, fb(b, rx, b->v, 0.0f), T); }
     }
@@ -111,8 +113,7 @@ int main(void)
     ccb_set_target(&c, 10000, 500); run(&c, &b, 1500); OK(b.a == 5.0f && ccb_target_ok(&c));
 
     // 開關輸出只在要求時送一次
-    OK(b.n_power == 0); ccb_request_power(&c, false); run(&c, &b, 500); OK(b.n_power == 1 && b.last_power == 0);
-    run(&c, &b, 5000); OK(b.n_power == 1);
+    run(&c, &b, 5000);
 
     // 斷線後目標變成 0：重新連上就寫最低電流，而且不沿用舊的「已確認」
     ccb_on_disconnect(&c, CCB_ERR_NONE); OK(c.state == CCB_OFF && !ccb_target_ok(&c) && !c.d.live_ok);
@@ -173,6 +174,25 @@ int main(void)
         OK(ccb_quantize_i(&c.d, 5000) <= CCB_CTRL_I_MAX_CA || c.d.i_min_ca > CCB_CTRL_I_MAX_CA);
         c.state = CCB_READY;
     }
+
+    // 開關輸出：只在要求時送一次；斷線作廢
+    b = fresh(); ccb_init(&c, "1234"); up(&c, &b);
+    ccb_set_target(&c, 9000, 300); run(&c, &b, 5000); OK(b.n_power == 0);
+    ccb_request_power(&c, false); run(&c, &b, 5000); OK(b.n_power == 1 && b.last_power == 0);
+    ccb_request_power(&c, true);  run(&c, &b, 5000); OK(b.n_power == 2 && b.last_power == 1);
+    ccb_request_power(&c, false); ccb_on_disconnect(&c, CCB_ERR_NONE); up(&c, &b); run(&c, &b, 5000); OK(b.n_power == 2);
+    OK(ccb_output_off(4) && ccb_output_off(43) && !ccb_output_off(0) && !ccb_output_off(1));
+    // 可用功率：插座與控制板上限取小；電壓偏低照實測、偏高不多給；讀不到 AC 當 110 V
+    OK(ccb_power_w(231.0f, 150, 0) == 3036 && ccb_power_w(220.0f, 150, 0) == 3036);
+    OK(ccb_power_w(200.0f, 150, 0) == 2760);
+    OK(ccb_power_w(110.0f, 150, 0) == 1518 && ccb_power_w(118.0f, 150, 0) == 1518 && ccb_power_w(100.0f, 150, 0) == 1380);
+    OK(ccb_power_w(0.0f, 150, 0) == 1518);
+    OK(ccb_power_w(231.0f, 150, 2000) == 2000 && ccb_power_w(110.0f, 150, 2000) == 1518);
+    OK(ccb_power_w(231.0f, 0, 2000) == 2000 && ccb_power_w(231.0f, 0, 0) == 0);
+    OK(ccb_power_w(231.0f, 630, 60000) == 12751);
+    b = fresh(); b.plim = 1500.0f; ccb_init(&c, "1234"); up(&c, &b);
+    OK(c.d.p_limit_w == 1500 && c.d.in_a == 3.5f);
+    b.plim = 0.0f; ccb_set_target(&c, 9000, 300); run(&c, &b, 40000); OK(c.d.p_limit_w == 0 && b.n_a8 >= 1);
 
     OK(ccb_name_supported("CAN_1234") && !ccb_name_supported("CAN-1234") && !ccb_name_supported("@x") && !ccb_name_supported(NULL));
     // 毫秒計數回捲

@@ -889,6 +889,12 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   On = `psu_slow_link` + `psu_not_ready`: the relay cannot close until the values are written **and read back**;
   10 s without that → `PSU_LOST` with `ctx_b` 0x4000. ENDING waits ≤ 4 s for the current to fall; over-current is
   6 s (readings arrive once a second). Set current is capped at 15 A. Tests: `test/test_slow_psu.c`.
+- **Only two commands are ever written: `A8` (voltage + current) and `A6` (output on/off, by hand only)** (user's decision, 2026-12-26). Never the
+  power limit, calibration or any other board setting; the test fails on any other command. **Off is refused unless `ble_own12v` is set**: on today's
+  hardware the charger's 12 V comes from this output, so off cuts the charger itself. Output off also counts as `psu_not_ready`. The board's maximum power is read (`FF` float 11) and only used.
+- **Automatic power** (same rule as LianMing's `$PWR`): `ccb_power_w()` = min(AC V as measured, at most 110/220) × outlet limit × 0.92, and the
+  board's maximum power; AC unreadable = 110 V. Reported in `psu_status_t.pmax_w`, so `psu_driver_current_cap_01a()` lowers the current as for
+  the other supplies. Only with control on. Outlet limit: NVS `ble_outlet`, default 15 A, 0 = none, set with `POST /psu/ble {action:"outlet",a}`.
 - The user enters their own device password. NVS only: never in a log, `GET /config` or `GET /psu/ble`.
 - **I2C uses the `i2c_master` driver; never go back to the legacy `driver/i2c.h` (2026-12-26).** With Bluetooth on, a scan soon after boot
   reset the controller (`int_wdt`). The crash record showed the legacy ISR re-entered forever with END_DETECT raw + enabled: the driver enables

@@ -474,6 +474,7 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info,
 // 只是電流變成實測。打開後才宣告可以設定，而且一定要連著、設定值確認過才准閉合主繼電器。
 
 static volatile bool s_ble_control;
+static volatile uint16_t s_ble_outlet_da = 150;
 
 static void poll_ble(void)
 {
@@ -490,7 +491,7 @@ static void poll_ble(void)
     s_status.connected    = i.ready;
     s_status.monitor_only = !ctl;
     s_status.slow_link    = ctl;
-    s_status.not_ready    = ctl && !(i.ready && i.target_ok);
+    s_status.not_ready    = ctl && !(i.ready && i.target_ok && !ccb_output_off(i.d.board_state));   // 輸出關著也不能閉合
     s_status.rssi         = i.rssi;
     if (i.ready) {
         s_status.voltage    = i.d.v > 0.0f ? i.d.v : 0.0f;
@@ -503,6 +504,13 @@ static void poll_ble(void)
         s_status.v_max_cv   = i.d.v_max_cv;
         // 控制時電流上限 = 控制板上限與 15 A 取小；只看時不知道旋鈕開多少，不限
         s_status.i_max_ca   = !ctl ? 0 : i.d.i_max_ca && i.d.i_max_ca < CCB_CTRL_I_MAX_CA ? i.d.i_max_ca : CCB_CTRL_I_MAX_CA;
+        // 控制板只回報 AC 電壓，可用功率由我們算；只看時電流是使用者在控制板上設的，不收
+        uint16_t outlet = s_ble_outlet_da;
+        s_status.pwr_known  = ctl;
+        s_status.ac_vac_dv  = (uint16_t)(i.d.in_v > 0.0f ? i.d.in_v * 10.0f + 0.5f : 0.0f);
+        s_status.ac_ilim_da = outlet;
+        s_status.pmax_w     = ccb_power_w(i.d.in_v, outlet, i.d.p_limit_w);
+        s_status.ac_src     = PSU_AC_SRC_OUTLET;
     }
     taskEXIT_CRITICAL(&s_status_mux);
     if (i.ready) {
@@ -517,6 +525,8 @@ esp_err_t psu_driver_start_ble(const uint8_t *addr_7, const char *password, bool
     s_transport   = PSU_TRANSPORT_BLE;     // 啟動失敗也停在藍牙：control 開著時 not_ready 會擋住充電
     return psu_ble_start(addr_7, password, control);
 }
+
+void psu_driver_set_ble_outlet(uint16_t da) { s_ble_outlet_da = da; }
 
 void psu_driver_set_ble_control(bool on)
 {

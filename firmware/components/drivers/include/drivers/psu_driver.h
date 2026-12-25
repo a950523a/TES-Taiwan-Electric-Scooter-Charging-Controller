@@ -145,6 +145,7 @@ psu_pair_info_t psu_driver_pair_info(void);
 // 藍牙：開機時選了這種連線方式就呼叫（取代 psu_driver_set_transport）。addr_7 = NULL 表示還沒選裝置
 esp_err_t psu_driver_start_ble(const uint8_t *addr_7, const char *password, bool control);
 void      psu_driver_set_ble_control(bool on);
+void      psu_driver_set_ble_outlet (uint16_t da);   // 插座電流上限 0.1 A，0 = 不限；啟動前後都可以呼叫
 
 // 無線（ESP-NOW、藍牙）專用：是否已有已配對／選好的裝置（transport=UART 時永遠回傳 false）
 bool psu_driver_has_peer(void);

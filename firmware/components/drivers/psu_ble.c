@@ -47,6 +47,7 @@ static uint8_t           s_own_addr;
 
 // 其他任務的要求
 static struct {
+    int8_t  power;                          // 0 無、1 開、-1 關
     bool    select, scan, set, end;
     bool    has_addr, control, testing;
     bool    have;                            // v／a 已經交給 ble_task（值沒變就不用再交一次）
@@ -308,6 +309,7 @@ static void ble_task(void *arg)
         taskENTER_CRITICAL(&s_mux);
         typeof(s_req) r = s_req;
         s_req.select = s_req.scan = s_req.set = s_req.end = false;
+        s_req.power = 0;
         taskEXIT_CRITICAL(&s_mux);
         if (r.select) {
             has_addr = r.has_addr;
@@ -320,6 +322,7 @@ static void ble_task(void *arg)
         }
         if (r.end) ccb_clear_target(&s_ccb);
         if (r.set) ccb_set_target(&s_ccb, centi(r.v), centi(r.a));
+        if (r.power) ccb_request_power(&s_ccb, r.power > 0);
         memset(r.pass, 0, sizeof r.pass);
         scan_req |= r.scan;
 
@@ -456,6 +459,13 @@ void psu_ble_test(float v, float a)
     s_req.have = false;
     s_req.v = v;
     s_req.a = a;
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+void psu_ble_power(bool on)
+{
+    taskENTER_CRITICAL(&s_mux);
+    s_req.power = on ? 1 : -1;
     taskEXIT_CRITICAL(&s_mux);
 }
 

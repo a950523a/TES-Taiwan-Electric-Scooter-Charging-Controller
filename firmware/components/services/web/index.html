@@ -518,6 +518,22 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
         <button class="b-scan" id="ble-forget-btn" onclick="bleForget()">移除裝置</button>
         <div id="ble-found" style="margin-top:8px"></div>
         <div id="ble-ctl-box" style="display:none;border-top:1px solid #222;margin-top:10px;padding-top:10px">
+          <div class="lbl2" style="margin-bottom:6px">自動功率判定</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span style="font-size:.85em">電源插的插座上限</span>
+            <input type="number" id="ble-outlet" step="1" min="0" max="63" style="width:80px" aria-label="插座電流上限"><span>A</span>
+            <button class="b-scan" onclick="bleOutlet()">儲存</button>
+          </div>
+          <div id="ble-pwr" style="font-size:.82em;color:#9ab;margin-top:6px;line-height:1.6"></div>
+          <div style="font-size:.75em;color:#888;margin:4px 0 14px;line-height:1.6">依實際 AC 電壓、插座上限和控制板的最大功率（只讀取，不會改）取最小的，充電時自動降低電流。一般插座填 15，專用迴路填 0（不限）。</div>
+          <div class="lbl2" style="margin-bottom:6px">電源輸出開關</div>
+          <button class="b-scan" onclick="blePower(true)">開啟輸出</button>
+          <button class="b-scan" id="ble-off" onclick="blePower(false)">關閉輸出</button>
+          <div class="chk-row" style="margin-top:8px">
+            <input type="checkbox" id="ble-own12" onchange="bleOwn12(this)">
+            <span>控制器有獨立的 12 V 供電</span>
+          </div>
+          <div style="font-size:.75em;color:#888;margin:4px 0 14px;line-height:1.6">控制器的電若來自這台電源，關閉輸出會讓控制器一起斷電，也無法再從這裡打開，所以沒勾選時不能關閉。</div>
           <div class="lbl2" style="margin-bottom:6px">設定測試（先接假負載，不要接車）</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input type="number" id="ble-tv" step="0.1" style="width:90px" aria-label="測試電壓"><span>V</span>
@@ -2623,7 +2639,7 @@ const BLE_ST=['還沒選裝置','連線中…','登入中…','已連線','密�
 const BLE_ERR=['','密碼錯誤：重新搜尋並輸入正確的密碼（出廠預設 0000）','登入沒有回應','沒有收到有效讀值','設定寫入後讀不回來','目標電壓低於控制板的下限'];
 const BLE_API_ERR={'charging — stop first':'充電中，請先停止','unplug the vehicle first':'請先拔掉充電槍','supply not ready':'電源還沒連上',
   'voltage out of range':'電壓超出控制板範圍','current out of range':'電流要在 1～15 A 之間，而且不超過控制板上限',
-  'bad password':'密碼最多 32 個字元','device not in the scan list':'請重新搜尋裝置'};
+  'bad password':'密碼最多 32 個字元','controller is powered by this supply':'控制器的電來自這台電源，不能關閉','outlet out of range':'插座電流要填 0（不限）或 5～63 A','device not in the scan list':'請重新搜尋裝置'};
 let bleTimer=null,bleFoundKey='';
 
 function bleMsg(t,bad){const m=document.getElementById('ble-msg');m.textContent=t;m.style.color=bad?'#f55':'#4d4';}
@@ -2646,7 +2662,7 @@ function renderBle(b){
   st.textContent=(b.name?b.name+'：':'')+(BLE_ST[b.state]||'')+(b.ready?` ${b.rssi}dBm`:'')+(b.err&&b.state!==4?'（'+BLE_ERR[b.err]+'）':'');
   if(b.state===4)st.textContent+='。'+BLE_ERR[1];
   st.style.color=b.ready?'#4d4':b.state===4?'#f55':'#db4';
-  $('ble-read').textContent=(b.ready?`${b.v.toFixed(1)} V　${b.a.toFixed(2)} A　${b.temp_c.toFixed(0)} °C　${b.board}`:'')
+  $('ble-read').textContent=(b.ready?`${b.v.toFixed(1)} V　${b.a.toFixed(2)} A　${b.temp_c.toFixed(0)} °C　${b.board}　AC ${b.in_v.toFixed(0)} V ${b.in_a.toFixed(1)} A`:'')
     +(b.set_v!==undefined?`　設定 ${b.set_v.toFixed(1)} V／${b.set_a.toFixed(1)} A`:'');
   $('ble-forget-btn').style.display=b.selected?'':'none';
   const sb=$('ble-scan-btn');sb.disabled=b.scanning;sb.textContent=b.scanning?'搜尋中…':'🔍 搜尋裝置';
@@ -2666,6 +2682,10 @@ function renderBle(b){
   }
   $('ble-ctl-box').style.display=b.selected?'block':'none';
   $('ble-ctl').checked=b.control;
+  $('ble-own12').checked=b.own_12v;$('ble-off').disabled=!b.own_12v||!b.ready;
+  const ol=$('ble-outlet');if(!ol.value&&document.activeElement!==ol)ol.value=b.outlet_a;
+  $('ble-pwr').textContent=!b.ready?'':(b.pmax_w>0?`可用功率 ${b.pmax_w} W`:'可用功率不限')
+    +'　'+(b.board_w>0?`控制板最大功率 ${b.board_w} W`:'控制板沒有設最大功率')+'　'+(b.control?'充電時會照這個限制':'開啟下面的充電控制後才會用到');
   const tv=$('ble-tv');
   if(b.v_min!==undefined){tv.min=b.v_min;tv.max=b.v_max;if(!tv.value&&document.activeElement!==tv)tv.value=b.set_v;}
   $('ble-tend').disabled=!b.testing;
@@ -2682,6 +2702,22 @@ async function bleAct(body){
 }
 
 function bleForget(){if(confirm('移除這個裝置？密碼會一併刪除，控制也會關閉。'))bleAct({action:'forget'});}
+
+function blePower(on){
+  if(!confirm(on?'開啟電源輸出？輸出端會立刻有電。':'關閉電源輸出？'))return;
+  bleAct({action:'power',on});
+}
+
+async function bleOwn12(el){
+  const on=el.checked;
+  if(on&&!confirm('確定控制器的 12 V 不是從這台電源來的？如果是，關閉輸出後控制器會斷電。')){el.checked=false;return;}
+  if(!await bleAct({action:'own_12v',on}))el.checked=!on;
+}
+
+function bleOutlet(){
+  const a=parseFloat(document.getElementById('ble-outlet').value);
+  bleAct({action:'outlet',a:isNaN(a)?-1:a});
+}
 
 function bleTest(){
   const v=parseFloat(document.getElementById('ble-tv').value),a=parseFloat(document.getElementById('ble-ta').value);
