@@ -897,7 +897,9 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   and picks FFF0 itself. Every connection step goes to the `/hw.json` netlog as `ble` (a = `STEP_*` in `psu_ble.c`, b = error or UUID). Link, MTU 255,
   services and subscription work; login with a blank password is refused: the `FF` reply has status 0
   (`STEP_LOGIN_RX` in the netlog; type, length and status only, never content). The phone app sends a saved password by itself, so "no password prompt"
-  does not mean "no password". Readings are still unverified.
+  does not mean "no password". The web page prefills the factory default `0000` (visible, editable); the API has no default.
+  Read-only checks passed on hardware (2026-12-26): login, 101 V against 100.6 V on our ADC, 0 A at no load, reconnect in about 9 s after 3 reboots.
+  Not tested: current under load and every control command.
   Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
   (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
 - **Crash record:** `crash_rec.c` wraps `esp_panic_handler` and keeps both cores' backtraces, interrupt and I2C0 registers in RTC memory; after
