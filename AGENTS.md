@@ -1558,6 +1558,8 @@ PRE_CHARGE / CHARGING, off otherwise. Google Home / Apple Home only see it throu
   flips back. It never clears a fault.
 - mDNS `_esphomelib._tcp`; **TXT `mac` is required** or HA refuses the discovery. `object_id` `charging`, the key
   and the MAC identify the entity in HA: do not change them.
+- **Quick-set buttons live on the HA side**, not in the firmware (the user, 2026-12-25: no sliders, they would duplicate
+  the web UI): `docs/home-assistant-buttons.yaml` calls `POST /config` through `rest_command`.
 - Adding a sensor later = one ListEntities message + one state message in `esphome_api.c`.
 - `CONFIG_LWIP_MAX_SOCKETS` went 10 → 16 for this (httpd uses `max_open_sockets` 7 + 3).
 
