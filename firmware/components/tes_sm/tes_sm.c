@@ -42,8 +42,8 @@
 #define PSU_LOST_NOT_READY   0x4000u
 #define PSU_READY_WAIT_MS   10000u
 // 反應慢的電源（in->psu_slow_link，2026-12-26）：讀值 1 秒一筆、寫入要讀回，時間都要放長。
-// 它停機時停在最低電流 1 A（不是 0），所以等電流的門檻也要比 1 A 高
-#define ENDING_SLOW_I_A        1.5f
+// 它停機時停在控制板的最低電流（不是 0；實機是 2 A，寫 1 A 會變 2 A），等電流的門檻要比它高，不然每次都等滿
+#define ENDING_SLOW_I_A        2.5f
 #define ENDING_SLOW_WAIT_MS  4000u
 #define OC_SLOW_MARGIN_01A     20u
 #define OC_SLOW_MS           6000u

@@ -875,14 +875,14 @@ OLED status screen:
 - **Timer 模式**：第二行 `54.2V  12.3A`，第三行 `SOC:72%  1h23m/2h00m`（已充時間/目標充電時長）
 - **kWh 模式**：第二行 `54.2V  12.3A`，第三行 `0.85/1.5kWh  1h23m`（已充入/目標＋剩餘時間；沒接 PSU 時 `~0.85/1.5kWh`，≥10 kWh 改一位小數）。SOC 放不下，網頁與 App 有
 
-### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`; login, readings and reconnect verified on hardware; set commands NOT verified)
+### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`; login, readings, reconnect and no-load set-points verified on hardware; nothing tested under load)
 
 `psu_transport` = 2. The charger is a BLE central (NimBLE) to a control board that drives a rectifier module.
 Files: `ccb_link.c` (protocol, login, set/read-back logic; pure C, `test/test_ccb_link.c`), `psu_ble.c` (scan,
 connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it to `psu_status_t`).
 
 - **The board keeps its output on after Bluetooth drops** (measured by the user). So a link loss while charging opens the
-  main relay (`FAULT_SRC_PSU_LOST`), and the first thing written after reconnecting is the lowest current (1 A).
+  main relay (`FAULT_SRC_PSU_LOST`), and the first thing written after reconnecting is the lowest current (the board's minimum, 2 A here).
   Stopping also means "lowest current", never output off: the charger's own 12 V comes from the same output.
 - **Control is off by default** (NVS `ble_ctl`), and changing the device or password turns it off again. Off =
   readings only: the state machine sees "no PSU to depend on" (`monitor_only`) but uses the measured current.
@@ -905,7 +905,9 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   (`STEP_LOGIN_RX` in the netlog; type, length and status only, never content). The phone app sends a saved password by itself, so "no password prompt"
   does not mean "no password". The web page prefills the factory default `0000` (visible, editable); the API has no default.
   Read-only checks passed on hardware (2026-12-26): login, 101 V against 100.6 V on our ADC, 0 A at no load, reconnect in about 9 s after 3 reboots.
-  Not tested: current under load and every control command.
+  Set and read-back passed with no load (101 → 100 → 90 → 101 V, confirmed ~1.3 s, our ADC follows in 2–3 s). **The board's minimum current is 2 A**: 1 A is written
+  as 2 A, so "lowest current" means 2 A and a vehicle request below 2 A cannot be followed.
+  Not tested: current limiting under load, output on/off, loss while charging.
   Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
   (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
 - **Crash record:** `crash_rec.c` wraps `esp_panic_handler` and keeps both cores' backtraces, interrupt and I2C0 registers in RTC memory; after

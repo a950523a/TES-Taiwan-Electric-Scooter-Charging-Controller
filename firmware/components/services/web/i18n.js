@@ -64,7 +64,7 @@
     '✗ 請先拔掉充電槍': '✗ Unplug the vehicle first',
     '✗ 電源還沒連上': '✗ The supply is not connected',
     '✗ 電壓超出控制板範圍': '✗ Voltage is outside the board range',
-    '✗ 電流要在 1～15 A 之間，而且不超過控制板上限': '✗ Current must be 1–15 A and within the board limit',
+    '✗ 電流超出控制板範圍（最低通常是 2 A，最高 15 A）': '✗ Current is outside the board range (usually at least 2 A, at most 15 A)',
     '✗ 密碼最多 32 個字元': '✗ Password can be up to 32 characters',
     '✗ 請重新搜尋裝置': '✗ Search again',
     '控制板密碼': 'Board password', '預設 0000，改過就填自己的': 'Default 0000; enter your own if you changed it',

@@ -94,6 +94,8 @@ int main(void)
 
     // 原有的可命令電源（有線／ESP-NOW）：0.5 秒就斷、不做過電流判斷、門檻仍是 1.0 A
     charging(false); in.stop_requested = true; step(45); OK(out.relay_on); step(10); OK(!out.relay_on);
+    // 控制板最低 2 A：降到 2 A 就斷開，不用等滿 4 秒；還在 3 A 就繼續等
+    charging(true); in.stop_requested = true; current(3.0f); step(20); OK(out.relay_on); current(2.0f); step(20); OK(!out.relay_on);
     charging(false); in.stop_requested = true; current(1.2f); step(20); OK(out.relay_on);
     charging(false); in.vehicle_status.charge_current_cmd = 30; step(1000); OK(sm.state == TES_STATE_CHARGING);
 

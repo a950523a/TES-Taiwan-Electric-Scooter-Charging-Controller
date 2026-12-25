@@ -2132,6 +2132,7 @@ static esp_err_t handle_get_psu_ble(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "board_w", i.d.p_limit_w);    // 控制板上的最大功率，只讀
         cJSON_AddNumberToObject(o, "v_min", i.d.v_min_cv / 100.0);
         cJSON_AddNumberToObject(o, "v_max", i.d.v_max_cv / 100.0);
+        cJSON_AddNumberToObject(o, "a_min", ccb_quantize_i(&i.d, 0) / 100.0);
         cJSON_AddNumberToObject(o, "a_max", (i.d.i_max_ca < CCB_CTRL_I_MAX_CA ? i.d.i_max_ca : CCB_CTRL_I_MAX_CA) / 100.0);
     }
     psu_ble_found_t f[PSU_BLE_FOUND_MAX];
@@ -2229,7 +2230,7 @@ static const char *psu_ble_action(const cJSON *in)
         if (!i.ready || !i.d.settings_known) return "supply not ready";
         if (g_adc_cp_voltage > 1.0f) return "unplug the vehicle first";
         if (!(v->valuedouble * 100.0 >= i.d.v_min_cv && v->valuedouble * 100.0 <= i.d.v_max_cv)) return "voltage out of range";
-        if (!(a->valuedouble >= 1.0 && a->valuedouble * 100.0 <= CCB_CTRL_I_MAX_CA && a->valuedouble * 100.0 <= i.d.i_max_ca))
+        if (!(a->valuedouble * 100.0 >= ccb_quantize_i(&i.d, 0) && a->valuedouble * 100.0 <= CCB_CTRL_I_MAX_CA && a->valuedouble * 100.0 <= i.d.i_max_ca))
             return "current out of range";
         psu_ble_test((float)v->valuedouble, (float)a->valuedouble);
         return NULL;

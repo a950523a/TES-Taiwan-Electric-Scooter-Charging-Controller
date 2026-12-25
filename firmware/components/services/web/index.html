@@ -2638,7 +2638,7 @@ const BLE_PASS_DEF='0000';   // 控制板的出廠預設密碼：手機 App 會�
 const BLE_ST=['還沒選裝置','連線中…','登入中…','已連線','密碼錯誤'];
 const BLE_ERR=['','密碼錯誤：重新搜尋並輸入正確的密碼（出廠預設 0000）','登入沒有回應','沒有收到有效讀值','設定寫入後讀不回來','目標電壓低於控制板的下限'];
 const BLE_API_ERR={'charging — stop first':'充電中，請先停止','unplug the vehicle first':'請先拔掉充電槍','supply not ready':'電源還沒連上',
-  'voltage out of range':'電壓超出控制板範圍','current out of range':'電流要在 1～15 A 之間，而且不超過控制板上限',
+  'voltage out of range':'電壓超出控制板範圍','current out of range':'電流超出控制板範圍（最低通常是 2 A，最高 15 A）',
   'bad password':'密碼最多 32 個字元','controller is powered by this supply':'控制器的電來自這台電源，不能關閉','outlet out of range':'插座電流要填 0（不限）或 5～63 A','device not in the scan list':'請重新搜尋裝置'};
 let bleTimer=null,bleFoundKey='';
 
@@ -2688,6 +2688,7 @@ function renderBle(b){
     +'　'+(b.board_w>0?`控制板最大功率 ${b.board_w} W`:'控制板沒有設最大功率')+'　'+(b.control?'充電時會照這個限制':'開啟下面的充電控制後才會用到');
   const tv=$('ble-tv');
   if(b.v_min!==undefined){tv.min=b.v_min;tv.max=b.v_max;if(!tv.value&&document.activeElement!==tv)tv.value=b.set_v;}
+  if(b.a_min!==undefined){const ta=$('ble-ta');ta.min=b.a_min;ta.max=b.a_max;if(parseFloat(ta.value)<b.a_min&&document.activeElement!==ta)ta.value=b.a_min;}
   $('ble-tend').disabled=!b.testing;
   $('ble-test-st').textContent=b.testing?(b.target_ok?'✓ 已寫入並讀回確認':'寫入中，等待讀回確認…'):'結束測試後，控制板會停在最後寫入的設定。';
 }
