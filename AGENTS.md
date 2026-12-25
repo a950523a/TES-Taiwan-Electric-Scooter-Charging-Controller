@@ -875,7 +875,7 @@ OLED status screen:
 - **Timer 模式**：第二行 `54.2V  12.3A`，第三行 `SOC:72%  1h23m/2h00m`（已充時間/目標充電時長）
 - **kWh 模式**：第二行 `54.2V  12.3A`，第三行 `0.85/1.5kWh  1h23m`（已充入/目標＋剩餘時間；沒接 PSU 時 `~0.85/1.5kWh`，≥10 kWh 改一位小數）。SOC 放不下，網頁與 App 有
 
-### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`, NOT tested on hardware)
+### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`; connects on hardware, login/readings/control NOT verified)
 
 `psu_transport` = 2. The charger is a BLE central (NimBLE) to a control board that drives a rectifier module.
 Files: `ccb_link.c` (protocol, login, set/read-back logic; pure C, `test/test_ccb_link.c`), `psu_ble.c` (scan,
@@ -893,6 +893,9 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
 - **I2C uses the `i2c_master` driver; never go back to the legacy `driver/i2c.h` (2026-12-26).** With Bluetooth on, a scan soon after boot
   reset the controller (`int_wdt`). The crash record showed the legacy ISR re-entered forever with END_DETECT raw + enabled: the driver enables
   the interrupt before it sets `status`, and an ISR in that gap returns without clearing it. Bluetooth only made the gap easier to hit.
+  **Connecting (2026-12-26, on hardware):** the board answers "discover service by UUID" with not found, so `psu_ble.c` lists all services
+  and picks FFF0 itself. Every connection step goes to the `/hw.json` netlog as `ble` (a = `STEP_*` in `psu_ble.c`, b = error or UUID). Link, MTU 255,
+  services and subscription work; login with a blank password was refused (`err` 1), so readings are still unverified.
   Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
   (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
 - **Crash record:** `crash_rec.c` wraps `esp_panic_handler` and keeps both cores' backtraces, interrupt and I2C0 registers in RTC memory; after

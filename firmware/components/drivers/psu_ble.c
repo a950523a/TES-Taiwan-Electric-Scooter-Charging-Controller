@@ -62,7 +62,8 @@ static ccb_t           s_ccb;                // 只有 ble_task
 
 // 連線走到哪一步、錯誤碼：進 /hw.json 的 netlog（機器裝在外殼裡，沒有 USB log 可看）
 enum { STEP_CONNECT = 1, STEP_CONNECTED, STEP_MTU, STEP_SERVICE, STEP_CHAR, STEP_DESC, STEP_SUBSCRIBE, STEP_UP,
-       STEP_DISCONNECT, STEP_SETUP_TIMEOUT, STEP_DROPPED };
+       STEP_DISCONNECT, STEP_SETUP_TIMEOUT, STEP_DROPPED,
+       STEP_SAW_SERVICE, STEP_SAW_CHAR };     // 這兩個的 b = 列到的 UUID（128 位元的自訂 UUID 是 0）
 static void step(int n, int rc)
 {
     static int last_fail;                    // 裝置沒開時每 10 秒失敗一次，一樣的只記一筆，不擠掉 WiFi 事件
@@ -78,6 +79,17 @@ static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 // ── NimBLE 回呼（host 任務）─────────────────────────────────────────────────────
 
 static int gap_cb(struct ble_gap_event *e, void *arg);
+
+// 16 位元 UUID；也認得用 128 位元寫出來的標準 UUID（0000xxxx-0000-1000-8000-00805F9B34FB）
+static uint16_t uuid16(const ble_uuid_t *u)
+{
+    static const uint8_t base[12] = { 0xFB,0x34,0x9B,0x5F,0x80,0x00,0x00,0x80,0x00,0x10,0x00,0x00 };
+    if (u->type == BLE_UUID_TYPE_16) return BLE_UUID16(u)->value;
+    if (u->type != BLE_UUID_TYPE_128) return 0;
+    const uint8_t *v = BLE_UUID128(u)->value;
+    if (memcmp(v, base, sizeof base) != 0 || v[14] || v[15]) return 0;
+    return (uint16_t)(v[12] | v[13] << 8);
+}
 
 static void setup_failed(uint16_t conn, const char *what, int st, int rc)
 {
@@ -98,7 +110,7 @@ static int cccd_cb(uint16_t conn, const struct ble_gatt_error *err, struct ble_g
 static int dsc_cb(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr, const struct ble_gatt_dsc *d, void *arg)
 {
     if (err->status == 0) {
-        if (!s_h_cccd && ble_uuid_u16(&d->uuid.u) == DSC_CCCD) s_h_cccd = d->handle;   // FFF1 之後的第一個
+        if (!s_h_cccd && uuid16(&d->uuid.u) == DSC_CCCD) s_h_cccd = d->handle;   // FFF1 之後的第一個
         return 0;
     }
     if (err->status != BLE_HS_EDONE || !s_h_cccd) { setup_failed(conn, "descriptor", STEP_DESC, err->status); return 0; }
@@ -111,7 +123,8 @@ static int dsc_cb(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr,
 static int chr_cb(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_chr *c, void *arg)
 {
     if (err->status == 0) {
-        uint16_t u = ble_uuid_u16(&c->uuid.u);
+        uint16_t u = uuid16(&c->uuid.u);
+        step(STEP_SAW_CHAR, u);
         if (u == CHR_NOTIFY) s_h_notify = c->val_handle;
         if (u == CHR_WRITE) {
             s_h_write   = c->val_handle;
@@ -128,8 +141,12 @@ static int chr_cb(uint16_t conn, const struct ble_gatt_error *err, const struct 
 static int svc_cb(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_svc *s, void *arg)
 {
     if (err->status == 0) {
-        s_svc_start = s->start_handle;
-        s_svc_end   = s->end_handle;
+        uint16_t u = uuid16(&s->uuid.u);
+        step(STEP_SAW_SERVICE, u);
+        if (u == SVC_UUID) {
+            s_svc_start = s->start_handle;
+            s_svc_end   = s->end_handle;
+        }
         return 0;
     }
     if (err->status != BLE_HS_EDONE || !s_svc_start) { setup_failed(conn, "service", STEP_SERVICE, err->status); return 0; }
@@ -143,8 +160,8 @@ static int mtu_cb(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu,
     // 設定頁一則 207 bytes，MTU 太小會被截短（ccb_link 會因為長度不足而不採用）
     if (err->status != 0 || mtu < 210) ESP_LOGW(TAG, "MTU %u (status %d)", mtu, err->status);
     step(STEP_MTU, err->status ? err->status : mtu);
-    static const ble_uuid16_t u = BLE_UUID16_INIT(SVC_UUID);
-    int rc = ble_gattc_disc_svc_by_uuid(conn, &u.u, svc_cb, NULL);
+    // 不用「依 UUID 查服務」：控制板對那種查詢回答找不到（2026-12-26 實機）。列出全部再挑
+    int rc = ble_gattc_disc_all_svcs(conn, svc_cb, NULL);
     if (rc) setup_failed(conn, "service", STEP_SERVICE, rc);
     return 0;
 }
