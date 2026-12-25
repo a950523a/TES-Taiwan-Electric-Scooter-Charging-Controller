@@ -63,7 +63,9 @@ static ccb_t           s_ccb;                // 只有 ble_task
 // 連線走到哪一步、錯誤碼：進 /hw.json 的 netlog（機器裝在外殼裡，沒有 USB log 可看）
 enum { STEP_CONNECT = 1, STEP_CONNECTED, STEP_MTU, STEP_SERVICE, STEP_CHAR, STEP_DESC, STEP_SUBSCRIBE, STEP_UP,
        STEP_DISCONNECT, STEP_SETUP_TIMEOUT, STEP_DROPPED,
-       STEP_SAW_SERVICE, STEP_SAW_CHAR };     // 這兩個的 b = 列到的 UUID（128 位元的自訂 UUID 是 0）
+       STEP_SAW_SERVICE, STEP_SAW_CHAR,
+       STEP_LOGIN_RX };     // 登入完成前收到的封包：b = 指令碼×1000000＋長度×1000＋狀態 byte（只有 FF 有），不記內容
+//     // 這兩個的 b = 列到的 UUID（128 位元的自訂 UUID 是 0）
 static void step(int n, int rc)
 {
     static int last_fail;                    // 裝置沒開時每 10 秒失敗一次，一樣的只記一筆，不擠掉 WiFi 事件
@@ -333,7 +335,11 @@ static void ble_task(void *arg)
         }
         if (got && conn != BLE_HS_CONN_HANDLE_NONE && ev.gen == s_gen) {
             if (ev.type == EV_UP) { step(STEP_UP, 0); up = true; n_conn++; ccb_on_connect(&s_ccb, t); }
-            else if (up)          ccb_on_notify(&s_ccb, ev.data, ev.len, t);
+            else if (up) {
+                if (s_ccb.state != CCB_READY && !s_ccb.drop && ev.len >= 2)
+                    step(STEP_LOGIN_RX, ev.data[0] * 1000000 + ev.len * 1000 + (ev.data[0] == 0xFF ? ev.data[1] : 0));
+                ccb_on_notify(&s_ccb, ev.data, ev.len, t);
+            }
         }
         if (conn != BLE_HS_CONN_HANDLE_NONE) {
             if (up) {

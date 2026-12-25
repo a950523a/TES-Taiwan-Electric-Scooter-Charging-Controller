@@ -895,7 +895,9 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   the interrupt before it sets `status`, and an ISR in that gap returns without clearing it. Bluetooth only made the gap easier to hit.
   **Connecting (2026-12-26, on hardware):** the board answers "discover service by UUID" with not found, so `psu_ble.c` lists all services
   and picks FFF0 itself. Every connection step goes to the `/hw.json` netlog as `ble` (a = `STEP_*` in `psu_ble.c`, b = error or UUID). Link, MTU 255,
-  services and subscription work; login with a blank password was refused (`err` 1), so readings are still unverified.
+  services and subscription work; login with a blank password is refused: the `FF` reply has status 0
+  (`STEP_LOGIN_RX` in the netlog; type, length and status only, never content). The phone app sends a saved password by itself, so "no password prompt"
+  does not mean "no password". Readings are still unverified.
   Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
   (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
 - **Crash record:** `crash_rec.c` wraps `esp_panic_handler` and keeps both cores' backtraces, interrupt and I2C0 registers in RTC memory; after
