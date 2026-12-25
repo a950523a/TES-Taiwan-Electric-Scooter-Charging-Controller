@@ -22,6 +22,7 @@
 #include "services/config_svc.h"
 #include "drivers/psu_driver.h"
 #include "drivers/psu_ble.h"
+#include "services/crash_rec.h"
 #include "drivers/netlog.h"
 #include "drivers/adc_driver.h"
 #include "services/event_bus.h"
@@ -2575,6 +2576,21 @@ static esp_err_t handle_get_hw_json(httpd_req_t *req)
     cJSON_AddStringToObject(root, "state",   state_name(snap.state));
     cJSON_AddNumberToObject(root, "up_s",    (double)(esp_timer_get_time() / 1000000));
     cJSON_AddStringToObject(root, "reset",   reset_reason_name(esp_reset_reason()));
+    const crash_rec_t *cr = crash_rec_get();
+    if (cr) {
+        cJSON *o = cJSON_AddObjectToObject(root, "crash");
+        cJSON_AddStringToObject(o, "reason", cr->reason);
+        cJSON_AddNumberToObject(o, "core",   cr->core);
+        cJSON_AddNumberToObject(o, "up_ms",  cr->uptime_ms);
+        for (int c = 0; c < 2; c++) {
+            char bt[CRASH_REC_DEPTH * 9 + 1];
+            int  k = 0;
+            bt[0] = '\0';
+            for (int i = 0; i < cr->n[c]; i++) k += snprintf(bt + k, sizeof bt - k, "%08lx ", (unsigned long)cr->pc[c][i]);
+            cJSON_AddStringToObject(o, c ? "task1" : "task0", cr->task[c]);
+            cJSON_AddStringToObject(o, c ? "bt1" : "bt0", bt);
+        }
+    }
 
     // 輸出：實際寫到腳位的電位（HAL_OUT_* 位元），不是狀態機的期望
     cJSON_AddNumberToObject(root, "out",     hal_gpio_outputs_get());

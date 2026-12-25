@@ -9,6 +9,7 @@ idf_component_register(
         "push_svc.c"
         "live_progress.c"
         "boot_notice.c"
+        "crash_rec.c"
         "log_svc.c"
         "energy_month.c"
         "trace_svc.c"
@@ -52,6 +53,9 @@ idf_component_register(
         bootloader_support
         esp_rom
 )
+
+# crash_rec.c：panic 處理前先記下呼叫位置
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
 
 # 網頁：建置時壓縮成 C 陣列（web/pack.py）
 set(web_dir ${COMPONENT_DIR}/web)
