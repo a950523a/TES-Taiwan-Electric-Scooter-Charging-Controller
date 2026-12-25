@@ -23,6 +23,7 @@
 #include "drivers/psu_driver.h"
 #include "drivers/psu_ble.h"
 #include "services/crash_rec.h"
+#include "hal/hal_i2c.h"
 #include "drivers/netlog.h"
 #include "drivers/adc_driver.h"
 #include "services/event_bus.h"
@@ -2576,12 +2577,20 @@ static esp_err_t handle_get_hw_json(httpd_req_t *req)
     cJSON_AddStringToObject(root, "state",   state_name(snap.state));
     cJSON_AddNumberToObject(root, "up_s",    (double)(esp_timer_get_time() / 1000000));
     cJSON_AddStringToObject(root, "reset",   reset_reason_name(esp_reset_reason()));
+    hal_i2c_stats_t is = hal_i2c_stats();
+    cJSON_AddNumberToObject(root, "i2c_err", is.errors);
+    cJSON_AddNumberToObject(root, "i2c_max_ms",  is.max_ms);
     const crash_rec_t *cr = crash_rec_get();
     if (cr) {
         cJSON *o = cJSON_AddObjectToObject(root, "crash");
         cJSON_AddStringToObject(o, "reason", cr->reason);
         cJSON_AddNumberToObject(o, "core",   cr->core);
         cJSON_AddNumberToObject(o, "up_ms",  cr->uptime_ms);
+        cJSON_AddNumberToObject(o, "intr",   cr->intr);
+        cJSON_AddNumberToObject(o, "inten",  cr->inten);
+        cJSON_AddNumberToObject(o, "i2c_clk", cr->i2c_clk);
+        cJSON_AddNumberToObject(o, "i2c_raw", cr->i2c_raw);
+        cJSON_AddNumberToObject(o, "i2c_ena", cr->i2c_ena);
         for (int c = 0; c < 2; c++) {
             char bt[CRASH_REC_DEPTH * 9 + 1];
             int  k = 0;

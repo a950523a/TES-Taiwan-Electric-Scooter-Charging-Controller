@@ -15,6 +15,8 @@ typedef struct {
     char     task[2][16];                        // 當時在跑的任務
     uint32_t pc[2][CRASH_REC_DEPTH];
     uint32_t uptime_ms;
+    uint32_t intr, inten;                        // 觸發的核心：待處理／已開啟的中斷
+    uint32_t i2c_clk, i2c_raw, i2c_ena;          // I2C0：時脈有沒有開、中斷狀態、中斷開關
     uint32_t sum;
 } crash_rec_t;
 

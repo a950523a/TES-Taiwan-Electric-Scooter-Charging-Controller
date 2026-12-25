@@ -8,6 +8,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "xtensa_context.h"
+#include "soc/i2c_struct.h"
+#include "soc/system_reg.h"
+#include "xtensa/config/specreg.h"
 #include <string.h>
 
 #define MAGIC 0xC4A54EC1u
@@ -54,6 +57,12 @@ void __wrap_esp_panic_handler(panic_info_t *info)
                 s_rec.pc[c][i++] = esp_cpu_process_stack_pc(b.pc);
             s_rec.n[c] = (uint8_t)i;
         }
+        // CPU 處理 panic 時讀自己的暫存器；另一顆核心觸發的話，看到的是處理的那顆
+        __asm__ __volatile__("rsr %0, INTERRUPT" : "=a"(s_rec.intr));
+        __asm__ __volatile__("rsr %0, INTENABLE" : "=a"(s_rec.inten));
+        s_rec.i2c_clk = REG_GET_BIT(SYSTEM_PERIP_CLK_EN0_REG, SYSTEM_I2C_EXT0_CLK_EN) ? 1 : 0;
+        s_rec.i2c_raw = I2C0.int_raw.val;
+        s_rec.i2c_ena = I2C0.int_ena.val;
         s_rec.magic = MAGIC;
         s_rec.sum   = sum(&s_rec);
     }

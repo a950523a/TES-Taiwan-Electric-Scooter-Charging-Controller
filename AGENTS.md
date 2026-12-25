@@ -890,6 +890,17 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   10 s without that → `PSU_LOST` with `ctx_b` 0x4000. ENDING waits ≤ 4 s for the current to fall; over-current is
   6 s (readings arrive once a second). Set current is capped at 15 A. Tests: `test/test_slow_psu.c`.
 - The user enters their own device password. NVS only: never in a log, `GET /config` or `GET /psu/ble`.
+- **I2C uses the `i2c_master` driver; never go back to the legacy `driver/i2c.h` (2026-12-26).** With Bluetooth on, a scan soon after boot
+  reset the controller (`int_wdt`). The crash record showed the legacy ISR re-entered forever with END_DETECT raw + enabled: the driver enables
+  the interrupt before it sets `status`, and an ISR in that gap returns without clearing it. Bluetooth only made the gap easier to hit.
+  Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
+  (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
+- **Crash record:** `crash_rec.c` wraps `esp_panic_handler` and keeps both cores' backtraces, interrupt and I2C0 registers in RTC memory; after
+  the reboot `/hw.json` has `crash` (gone after a power cut). Decode with `xtensa-esp32s3-elf-addr2line -pfiaC -e tes_charger.elf <addresses>` and the .elf of the same
+  build. A frame in the Bluetooth ISR below `_xt_lowint1` can be a leftover (EPC_1 is overwritten by nested window exceptions).
+  A crash within 30 s of an update rolls back to the previous version.
+- **Known: firmware upload over WiFi is slow in Bluetooth mode** (shared radio): 2 of 3 uploads broke off after ~48 s at -73 dBm. Nothing is installed when that
+  happens. Workaround: switch the PSU connection to UART, reboot, upload, switch back.
 - WiFi must use `WIFI_PS_MIN_MODEM` with Bluetooth on (coexistence); other transports keep `WIFI_PS_NONE` and give the
   Bluetooth memory back (`esp_bt_mem_release`).
 - **`sdkconfig.defaults` changed: move the old `sdkconfig` away before building**, or Bluetooth stays off and it won't compile.
