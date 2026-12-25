@@ -44,6 +44,7 @@ const char *netlog_name(uint8_t code)
     case NETLOG_RADIO_BUSY:   return "radio_busy";
     case NETLOG_PSU_UP:       return "psu_up";
     case NETLOG_PSU_DOWN:     return "psu_down";
+    case NETLOG_BLE:          return "ble";
     case NETLOG_SESS_READY:   return "sess_ready";
     case NETLOG_CHN:          return "chn";
     case NETLOG_OTA:          return "ota";

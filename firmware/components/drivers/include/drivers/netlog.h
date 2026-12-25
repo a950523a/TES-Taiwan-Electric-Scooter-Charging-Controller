@@ -24,6 +24,7 @@ typedef enum {
     NETLOG_OTA,              // 上傳 OTA 每 10 %：a = 百分比，b = 已收 KB
     NETLOG_OTA_STALL,        // 上傳 OTA 一次收資料超過 2 s：a = 等了幾 ms，b = 已收 KB
     NETLOG_OTA_END,          // a = 0 成功 / 1 收不到資料放棄 / 2 寫入失敗，b = 已收 KB
+    NETLOG_BLE,              // 藍牙電源：a = 步驟（psu_ble.c 的 STEP_*），b = 錯誤碼（0 = 成功；步驟 3 成功時是 MTU）
 } netlog_code_t;
 
 void netlog_add(netlog_code_t code, int32_t a, int32_t b);

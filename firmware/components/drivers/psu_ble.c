@@ -1,4 +1,5 @@
 #include "drivers/psu_ble.h"
+#include "drivers/netlog.h"
 #include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_bt.h"
@@ -59,24 +60,38 @@ static psu_ble_found_t s_found[PSU_BLE_FOUND_MAX];
 static int             s_n_found;
 static ccb_t           s_ccb;                // 只有 ble_task
 
+// 連線走到哪一步、錯誤碼：進 /hw.json 的 netlog（機器裝在外殼裡，沒有 USB log 可看）
+enum { STEP_CONNECT = 1, STEP_CONNECTED, STEP_MTU, STEP_SERVICE, STEP_CHAR, STEP_DESC, STEP_SUBSCRIBE, STEP_UP,
+       STEP_DISCONNECT, STEP_SETUP_TIMEOUT, STEP_DROPPED };
+static void step(int n, int rc)
+{
+    static int last_fail;                    // 裝置沒開時每 10 秒失敗一次，一樣的只記一筆，不擠掉 WiFi 事件
+    if (n == STEP_CONNECTED) {
+        if (rc && rc == last_fail) return;
+        last_fail = rc;
+    }
+    netlog_add(NETLOG_BLE, n, rc);
+}
+
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 // ── NimBLE 回呼（host 任務）─────────────────────────────────────────────────────
 
 static int gap_cb(struct ble_gap_event *e, void *arg);
 
-static void setup_failed(uint16_t conn, const char *what, int rc)
+static void setup_failed(uint16_t conn, const char *what, int st, int rc)
 {
+    step(st, rc ? rc : -1);
     ESP_LOGW(TAG, "%s failed (%d)", what, rc);
     ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
 }
 
 static int cccd_cb(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg)
 {
-    if (err->status != 0) { setup_failed(conn, "subscribe", err->status); return 0; }
+    if (err->status != 0) { setup_failed(conn, "subscribe", STEP_SUBSCRIBE, err->status); return 0; }
     static ev_t ev;                          // 只有 host 任務用
     ev.type = EV_UP; ev.gen = s_gen; ev.len = 0;
-    if (xQueueSend(s_q, &ev, 0) != pdTRUE) setup_failed(conn, "queue", 0);
+    if (xQueueSend(s_q, &ev, 0) != pdTRUE) setup_failed(conn, "queue", STEP_UP, 0);
     return 0;
 }
 
@@ -86,10 +101,10 @@ static int dsc_cb(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr,
         if (!s_h_cccd && ble_uuid_u16(&d->uuid.u) == DSC_CCCD) s_h_cccd = d->handle;   // FFF1 之後的第一個
         return 0;
     }
-    if (err->status != BLE_HS_EDONE || !s_h_cccd) { setup_failed(conn, "descriptor", err->status); return 0; }
+    if (err->status != BLE_HS_EDONE || !s_h_cccd) { setup_failed(conn, "descriptor", STEP_DESC, err->status); return 0; }
     static const uint8_t on[2] = { 1, 0 };
     int rc = ble_gattc_write_flat(conn, s_h_cccd, on, sizeof on, cccd_cb, NULL);
-    if (rc) setup_failed(conn, "subscribe", rc);
+    if (rc) setup_failed(conn, "subscribe", STEP_SUBSCRIBE, rc);
     return 0;
 }
 
@@ -104,9 +119,9 @@ static int chr_cb(uint16_t conn, const struct ble_gatt_error *err, const struct 
         }
         return 0;
     }
-    if (err->status != BLE_HS_EDONE || !s_h_notify || !s_h_write) { setup_failed(conn, "characteristic", err->status); return 0; }
+    if (err->status != BLE_HS_EDONE || !s_h_notify || !s_h_write) { setup_failed(conn, "characteristic", STEP_CHAR, err->status); return 0; }
     int rc = ble_gattc_disc_all_dscs(conn, s_h_notify, s_svc_end, dsc_cb, NULL);
-    if (rc) setup_failed(conn, "descriptor", rc);
+    if (rc) setup_failed(conn, "descriptor", STEP_DESC, rc);
     return 0;
 }
 
@@ -117,9 +132,9 @@ static int svc_cb(uint16_t conn, const struct ble_gatt_error *err, const struct 
         s_svc_end   = s->end_handle;
         return 0;
     }
-    if (err->status != BLE_HS_EDONE || !s_svc_start) { setup_failed(conn, "service", err->status); return 0; }
+    if (err->status != BLE_HS_EDONE || !s_svc_start) { setup_failed(conn, "service", STEP_SERVICE, err->status); return 0; }
     int rc = ble_gattc_disc_all_chrs(conn, s_svc_start, s_svc_end, chr_cb, NULL);
-    if (rc) setup_failed(conn, "characteristic", rc);
+    if (rc) setup_failed(conn, "characteristic", STEP_CHAR, rc);
     return 0;
 }
 
@@ -127,9 +142,10 @@ static int mtu_cb(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu,
 {
     // 設定頁一則 207 bytes，MTU 太小會被截短（ccb_link 會因為長度不足而不採用）
     if (err->status != 0 || mtu < 210) ESP_LOGW(TAG, "MTU %u (status %d)", mtu, err->status);
+    step(STEP_MTU, err->status ? err->status : mtu);
     static const ble_uuid16_t u = BLE_UUID16_INIT(SVC_UUID);
     int rc = ble_gattc_disc_svc_by_uuid(conn, &u.u, svc_cb, NULL);
-    if (rc) setup_failed(conn, "service", rc);
+    if (rc) setup_failed(conn, "service", STEP_SERVICE, rc);
     return 0;
 }
 
@@ -161,16 +177,18 @@ static int gap_cb(struct ble_gap_event *e, void *arg)
     case BLE_GAP_EVENT_DISC:          on_adv(&e->disc); return 0;
     case BLE_GAP_EVENT_DISC_COMPLETE: s_scanning = false; return 0;
     case BLE_GAP_EVENT_CONNECT:
+        step(STEP_CONNECTED, e->connect.status);
         if (e->connect.status == 0) {
             s_svc_start = s_svc_end = s_h_notify = s_h_write = s_h_cccd = 0;
             s_gen++;
             s_conn = e->connect.conn_handle;
             int rc = ble_gattc_exchange_mtu(e->connect.conn_handle, mtu_cb, NULL);
-            if (rc) setup_failed(e->connect.conn_handle, "MTU", rc);
+            if (rc) setup_failed(e->connect.conn_handle, "MTU", STEP_MTU, rc);
         }
         s_connecting = false;
         return 0;
     case BLE_GAP_EVENT_DISCONNECT:
+        step(STEP_DISCONNECT, e->disconnect.reason);
         ESP_LOGI(TAG, "disconnected (0x%x)", e->disconnect.reason);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         return 0;
@@ -219,7 +237,7 @@ static void start_connect(const uint8_t *addr)
     };
     s_connecting = true;
     int rc = ble_gap_connect(s_own_addr, &a, CONNECT_MS, &p, gap_cb, NULL);
-    if (rc) { s_connecting = false; ESP_LOGW(TAG, "connect: %d", rc); }
+    if (rc) { s_connecting = false; step(STEP_CONNECT, rc); ESP_LOGW(TAG, "connect: %d", rc); }
 }
 
 static void start_scan(void)
@@ -297,7 +315,7 @@ static void ble_task(void *arg)
             retry_ms = t;
         }
         if (got && conn != BLE_HS_CONN_HANDLE_NONE && ev.gen == s_gen) {
-            if (ev.type == EV_UP) { up = true; n_conn++; ccb_on_connect(&s_ccb, t); }
+            if (ev.type == EV_UP) { step(STEP_UP, 0); up = true; n_conn++; ccb_on_connect(&s_ccb, t); }
             else if (up)          ccb_on_notify(&s_ccb, ev.data, ev.len, t);
         }
         if (conn != BLE_HS_CONN_HANDLE_NONE) {
@@ -313,6 +331,7 @@ static void ble_task(void *arg)
                 if (t - rssi_ms >= 2000u) { rssi_ms = t; ble_gap_conn_rssi(conn, &rssi); }
             }
             if ((up && s_ccb.drop) || (!up && t - conn_ms >= SETUP_MS)) {
+                step(s_ccb.drop ? STEP_DROPPED : STEP_SETUP_TIMEOUT, s_ccb.err);
                 if (s_ccb.drop) ESP_LOGW(TAG, "link dropped, error %d", s_ccb.err);
                 ccb_on_disconnect(&s_ccb, CCB_ERR_NONE);
                 up = false;
