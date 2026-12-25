@@ -13,6 +13,7 @@
 #include "services/network_svc.h"
 #include "services/notify_svc.h"
 #include "services/log_svc.h"
+#include "services/battery_log.h"
 #include "services/trace_svc.h"
 #include "services/mqtt_svc.h"
 #include "services/esphome_svc.h"
@@ -264,6 +265,7 @@ void app_main(void)
     }
     notify_svc_init();
     log_svc_init();
+    battery_log_init();
     // trace buffer 配置在 PSRAM；失敗只會停用曲線/Log，不影響充電
     if (trace_svc_init() != ESP_OK) {
         ESP_LOGW(TAG, "trace_svc unavailable — charge curve/log disabled");

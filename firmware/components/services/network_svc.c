@@ -28,6 +28,7 @@
 #include "services/notify_svc.h"
 #include "services/push_svc.h"
 #include "services/log_svc.h"
+#include "services/battery_log.h"
 #include "services/trace_svc.h"
 #include "services/vehicle_ext.h"
 #include "services/scheduler_svc.h"
@@ -1785,6 +1786,93 @@ static const httpd_uri_t s_uri_post_notify_test = {
     .uri = "/notify/test", .method = HTTP_POST, .handler = handle_post_notify_test
 };
 
+// ── GET /battery、POST /battery ───────────────────────────────────────────────
+// 每顆電池的充電紀錄（battery_log.h）。cur = 這輪（或上一輪）認到的電池編號；sessions 由舊到新，
+// cap_ah／r_mohm 沒有 = 沒算出來；meas=false = 電流用設定值估的；warn 1 = 內阻變大、2 = 壓差變大。
+// POST {"id":"…","rated_ah":36}：填額定容量，0 = 清掉
+
+static double num_1(uint32_t v, double div) { return v / div; }
+
+static esp_err_t handle_get_battery(httpd_req_t *req)
+{
+    static batt_book_t b;        // 700 bytes，理由同 /history
+    char cur[BATT_ID_LEN];
+    battery_log_get(&b, cur);
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "cur", cur);
+    cJSON *arr = cJSON_AddArrayToObject(root, "batteries");
+    for (int k = 0; k < b.n_batt; k++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "id",       b.batt[k].id);
+        cJSON_AddNumberToObject(o, "rated_ah", num_1(b.batt[k].rated_10, 10));
+        cJSON_AddNumberToObject(o, "warn",     batt_book_warn(&b, k));
+        cJSON *ss = cJSON_AddArrayToObject(o, "sessions");
+        for (int i = 0; i < b.n_rec; i++) {
+            const batt_rec_t *r = &b.rec[i];
+            if (r->batt != k) continue;
+            cJSON *s = cJSON_CreateObject();
+            cJSON_AddNumberToObject(s, "start_epoch", r->start_epoch);
+            cJSON_AddNumberToObject(s, "soc0",   r->soc0);
+            cJSON_AddNumberToObject(s, "soc1",   r->soc1);
+            cJSON_AddNumberToObject(s, "ah",     num_1(r->ah_100, 100));
+            if (r->cap_10)    cJSON_AddNumberToObject(s, "cap_ah", num_1(r->cap_10, 10));
+            if (r->rcell_100) cJSON_AddNumberToObject(s, "r_mohm", num_1(r->rcell_100, 100));
+            cJSON_AddNumberToObject(s, "dv_mv",  r->dv_max);
+            cJSON_AddNumberToObject(s, "dv_soc", r->dv_soc);
+            cJSON_AddNumberToObject(s, "temp",   r->temp_max);
+            cJSON_AddBoolToObject  (s, "meas",   (r->flags & BATT_F_MEASURED) != 0);
+            cJSON_AddItemToArray(ss, s);
+        }
+        cJSON_AddItemToArray(arr, o);
+    }
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    if (!json) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "json alloc");
+        return ESP_FAIL;
+    }
+    httpd_resp_sendstr(req, json);
+    free(json);
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_get_battery = {
+    .uri = "/battery", .method = HTTP_GET, .handler = handle_get_battery
+};
+
+static esp_err_t handle_post_battery(httpd_req_t *req)
+{
+    if (!csrf_ok(req)) return ESP_FAIL;
+    char buf[96];
+    int len = req->content_len < sizeof(buf) - 1 ? (int)req->content_len : (int)sizeof(buf) - 1;
+    int got = 0;
+    while (got < len) {
+        int r = httpd_req_recv(req, buf + got, len - got);
+        if (r <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body"); return ESP_FAIL; }
+        got += r;
+    }
+    buf[got] = '\0';
+    cJSON *in = cJSON_Parse(buf);
+    const cJSON *id = in ? cJSON_GetObjectItem(in, "id") : NULL;
+    const cJSON *ah = in ? cJSON_GetObjectItem(in, "rated_ah") : NULL;
+    bool ok = cJSON_IsString(id) && batt_id_ok(id->valuestring) && cJSON_IsNumber(ah) &&
+              (ah->valuedouble == 0 || (ah->valuedouble >= 1 && ah->valuedouble <= 500));
+    bool saved = ok && battery_log_set_rated(id->valuestring, (uint16_t)(ah->valuedouble * 10 + 0.5));
+    cJSON_Delete(in);
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    if (!saved) httpd_resp_set_status(req, ok ? "500 Internal Server Error" : "400 Bad Request");
+    httpd_resp_sendstr(req, saved ? "{\"ok\":true}" : ok ? "{\"ok\":false,\"error\":\"save failed\"}"
+                                                       : "{\"ok\":false,\"error\":\"need id and rated_ah 1-500 (0 = clear)\"}");
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_post_battery = {
+    .uri = "/battery", .method = HTTP_POST, .handler = handle_post_battery
+};
+
 // ── POST /push、GET /push ─────────────────────────────────────────────────────
 // 手機 App 管理推播：
 //   {"op":"add","token":"ExponentPushToken[...]","name":"Galaxy S26 Ultra","lang":"en"}
@@ -2889,7 +2977,7 @@ static void start_http_server(void)
 {
     httpd_config_t cfg  = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size        = 8192;
-    cfg.max_uri_handlers  = 36;   // 目前註冊 32 個，留餘裕
+    cfg.max_uri_handlers  = 36;   // 目前註冊 34 個，留餘裕
     cfg.recv_wait_timeout = 30;   // allow slow WiFi during firmware upload
     cfg.open_fn           = http_sock_open;
     // 名額滿了就關掉最久沒用的那條，而不是拒絕新的。沒開時（2026-10-14 前）幾支手機進出家門
@@ -2921,6 +3009,8 @@ static void start_http_server(void)
     httpd_register_uri_handler(s_server, &s_uri_get_wifi_scan);
     httpd_register_uri_handler(s_server, &s_uri_get_history);
     httpd_register_uri_handler(s_server, &s_uri_get_energy);
+    httpd_register_uri_handler(s_server, &s_uri_get_battery);
+    httpd_register_uri_handler(s_server, &s_uri_post_battery);
     httpd_register_uri_handler(s_server, &s_uri_get_trace);
     httpd_register_uri_handler(s_server, &s_uri_get_tracelog);
     httpd_register_uri_handler(s_server, &s_uri_post_notify_test);

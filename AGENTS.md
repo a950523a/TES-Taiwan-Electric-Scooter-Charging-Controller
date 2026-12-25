@@ -1309,7 +1309,7 @@ firmware never sends display text for it, and `notify_url` does not get these.
 without cluttering the UI, so it is never a column or a chart of its own: a small grey second line under
 the Wh figure (live card, history row; same in the app via `Metric`'s `sub`), and in the monthly header
 `本月充入 9.87 kWh（117 Ah，7 次）` plus the bar tooltip. Not on the OLED. Battery-health estimation from
-Ah ÷ ΔSOC was discussed and **not** done: TES gives SOC only, and whether the BMS's SOC reflects ageing is
+Ah ÷ ΔSOC is only shown as an estimate (see Battery records): TES gives SOC only, and whether the BMS's SOC reflects ageing is
 unknown (test on an aged pack first). Live value: `tes_snapshot_t` lives in the TES-Protocol submodule, so
 it is not extended — `task_tes_sm` writes `volatile float g_session_ah`, read by `/status` `ah` and MQTT
 `ah`. Records from before have no Ah: stored as `ah = -1`, `/history` then **omits** `ah` and the UI shows
@@ -1367,6 +1367,27 @@ fresh. Next time the record changes, add another branch there rather than discar
 `start_epoch` (0 = unknown; shown as the 日期 column).
 The web UI renders those through the same `FAULTS[]` table as the live fault panel, so
 a fault stop reads "充電槍鬆脫" rather than a bare "故障".
+
+### Battery records (`battery_log`, 2026-12-25, Beta)
+
+One record per charge, grouped by the battery's own ID, to see how a battery ages. **Display only: never
+feed it into charging decisions.** The data comes from frames outside the standard (`vehicle_ext`), decoded
+from one real vehicle, so the meaning is inferred: 0x623 + 0x624 = 16 ASCII bytes of ID, 0x625 = pack voltage
+(bytes 1–2, LE, 0.1 V), last two digits of the highest / lowest cell mV (bytes 4 / 5), temperature (byte 6).
+A vehicle without them, or whose 0x625 differs from our output voltage by > 6 V for 5 s, gets no record.
+
+- **Capacity** = Ah between the first and last SOC step ÷ SOC change; needs ≥ 10 steps. SOC may be the BMS's own
+  coulomb count with a fixed capacity, so this can miss ageing. `meas` false = current was the Max Current setting;
+  the UI then says 預估 and shows no percentage of the rated capacity.
+- **Cell resistance** = cell-voltage change 20 s after a current step of ≥ 3 A (the PSU ramps for ~15 s; 10 s read
+  half the real value on the recording). Only compare records taken the same way.
+- **Spread** uses two digits, so ≥ 100 mV wraps and cannot be told apart.
+- `batt_book_warn()`: ≥ 4 records, last two vs first two, resistance × 1.5 or spread × 2 and > 30 mV. The limits are
+  guesses; no aged pack has been measured yet.
+- Storage: NVS `tes_batt`/`book`, one 700-byte blob (6 batteries, 24 records; when full, the oldest record of the
+  battery that has the most goes). **Changing the structs needs a migration.** `task_tes_sm` samples at 1 Hz and hands
+  the record over; `task_log` writes flash. IDs identify a vehicle's battery: use made-up ones in tests and docs.
+- Tests: `test/test_battery_log.c`; with a file name it replays a recording (format in its header).
 
 ### Charge Curve + Detailed Log (`trace_svc`)
 
@@ -2116,6 +2137,8 @@ shows 離線 without affecting the others.
 | POST | `/ota/upload` | Upload binary (`application/octet-stream`); progress via `/status` |
 | GET | `/history` | Last 20 charge sessions (newest-first), incl. `start_epoch`, `session_id`, `fault_source`, `fault_ctx_a`, `ah` (absent on records from before 2026-10-22) |
 | GET | `/energy` | Monthly energy `{"months":[{"ym","wh","est_wh","sessions","est_sessions","ah","ah_sessions"}],"undated","psu_eff","kwh_price"}`, oldest first, ≤ 36 months |
+| GET | `/battery` | Battery records `{"cur","batteries":[{"id","rated_ah","warn","sessions":[{"start_epoch","soc0","soc1","ah","cap_ah"?,"r_mohm"?,"dv_mv","dv_soc","temp","meas"}]}]}`, sessions oldest first; `warn` 1 = resistance, 2 = spread |
+| POST | `/battery` | `{"id","rated_ah"}` — rated capacity 1–500, 0 = clear |
 | GET | `/trace` | Charge-curve samples for a session + session list (chunked) |
 | GET | `/tracelog` | Timestamped value-change log for a session (chunked) |
 | GET | `/i18n.js`, `/i18n-en.js` | Language switch for the web pages, and the Chinese → English dictionary (English mode only) |

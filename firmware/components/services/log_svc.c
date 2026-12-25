@@ -1,4 +1,5 @@
 ﻿#include "services/log_svc.h"
+#include "services/battery_log.h"
 #include "services/event_bus.h"
 #include "hal/hal_nvs.h"
 #include "esp_log.h"
@@ -251,6 +252,7 @@ static void backfill_pending(void)
             charge_record_t *r = &s_log.sessions[j];
             if (r->start_epoch == 0 && r->s.session_id == s_pending[i].session_id) {
                 r->start_epoch = epoch;
+                battery_log_set_epoch(r->s.session_id, epoch);
                 if (s_energy.undated) s_energy.undated--;
                 energy_book_add(&s_energy, epoch, r->s.energy_wh, r->ah, r->s.energy_estimated);
                 dated++;
@@ -285,6 +287,7 @@ void task_log(void *arg)
         session_event_t ev;
         memcpy(&ev, evt.payload, sizeof ev);
         save_session(&ev);
+        battery_log_save(ev.rec.start_epoch);
         ESP_LOGI(TAG, "saved: %us %.2fWh %.2fAh SOC%d->%d reason=%d start=%lu",
                  (unsigned)ev.rec.s.duration_s, ev.rec.s.energy_wh, ev.rec.ah,
                  ev.rec.s.soc_start, ev.rec.s.soc_end, ev.rec.s.stop_reason,

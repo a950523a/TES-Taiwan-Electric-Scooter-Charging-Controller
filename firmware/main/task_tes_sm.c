@@ -13,6 +13,7 @@
 #include "services/trace_svc.h"
 #include "services/vehicle_ext.h"
 #include "services/log_svc.h"
+#include "services/battery_log.h"
 #include "services/auto_volt.h"
 #include "services/ota_svc.h"
 #include "psu_link/psu_link.h"
@@ -576,6 +577,14 @@ void task_tes_sm(void *arg)
             }
         }
 
+        // 電池紀錄：每秒一次（只顯示用）
+        static uint32_t s_batt_ms;
+        if (s_trace_session != 0 && (uint32_t)(inputs.tick_ms - s_batt_ms) >= 1000u) {
+            s_batt_ms = inputs.tick_ms;
+            battery_log_tick(inputs.tick_ms, snap.state == TES_STATE_CHARGING, snap.soc, snap.output_voltage,
+                             snap.output_current, s_session_ah, inputs.current_measured);
+        }
+
         static tes_state_t s_last_state = TES_STATE_IDLE;
         if (snap.state != s_last_state) {
             tes_state_t prev  = s_last_state;
@@ -609,6 +618,7 @@ void task_tes_sm(void *arg)
                 memset(&inputs.vehicle_status, 0, sizeof(inputs.vehicle_status));
                 memset(&inputs.vehicle_params, 0, sizeof(inputs.vehicle_params));
                 vehicle_ext_session_start();
+                battery_log_session_start();
                 s_veh_rx_seen = false;   // CAN 看門狗從這一輪的第一幀起算
 
                 // Trace session 從 PARAM_EXCHANGE 起算（不是 CHARGING）——
@@ -682,6 +692,7 @@ void task_tes_sm(void *arg)
                 _Static_assert(sizeof(session_event_t) <= sizeof(sess_evt.payload),
                                "session_event_t exceeds charger_event_t.payload");
                 memcpy(sess_evt.payload, &sev, sizeof sev);
+                battery_log_session_end(s_trace_session);   // 要在 publish 之前：task_log 收到就存
                 event_bus_publish(&sess_evt);
                 s_session_active = false;
             }

@@ -322,6 +322,18 @@
     'SOC 達標': 'SOC reached', '手動停止': 'Stopped by user', 'BMS 停止': 'Stopped by BMS', '計時完成': 'Timer done', '電壓達標': 'Voltage reached', '電量達標': 'Energy reached',
     '此次沒有曲線資料': 'No curve data for this session', '電壓': 'Voltage', '電流': 'Current', '（BMS 要求 {} A）·': ' (BMS asks {} A) ·',
     '📈 充電曲線': '📈 Charge curve', '📝 詳細 Log': '📝 Detailed log', '⬇ 下載': '⬇ Download', '過濾關鍵字…': 'Filter…',
+    // ── 電池紀錄 ──
+    '🔋 電池紀錄': '🔋 Battery records', '電池': 'Battery', '推算容量': 'Est. capacity', '額定 {} Ah': 'Rated {} Ah', '額定未填': 'Rated capacity not set',
+    '（額定的 {}%） ·': ' ({}% of rated) ·', '設定額定容量': 'Set rated capacity', '單體內阻': 'Cell resistance', '最大壓差': 'Max spread', '最高溫度': 'Max temp',
+    '⚠ 單體內阻比最早的紀錄明顯變大': '⚠ Cell resistance is clearly higher than in the first records',
+    '⚠ 單體壓差比最早的紀錄明顯變大': '⚠ Cell voltage spread is clearly larger than in the first records',
+    '這顆電池還沒有紀錄，充電結束後會記下第一筆': 'No records for this battery yet; the first is saved when a charge ends',
+    '預估：沒有量到電流，以「最大電流」設定值計算，會有誤差': 'Estimated: current was not measured, Max Current was used, so expect some error',
+    '依電池送出的編號分開記錄，看的是同一顆電池前後的變化。容量由充入 Ah 與 SOC 變化推算，充越多越準。':
+      'Kept separately for each battery ID, to show how one battery changes over time. Capacity is worked out from Ah and the SOC change; longer charges are more accurate.',
+    '數值的意義是從實車資料推測的，不是公開規格，僅供參考，不影響充電。':
+      'What these values mean was inferred from real vehicle data, not a published spec. For reference only; charging is not affected.',
+    '這顆電池的額定容量（Ah），0 = 清除': 'Rated capacity of this battery (Ah), 0 = clear', '請輸入 1–500 的數字': 'Enter a number from 1 to 500', '儲存失敗': 'Save failed',
     '本月充入': 'This month', '（{} 次）': ' ({} sessions)', '（{} Ah，{} 次）': ' ({} Ah, {} sessions)', '約 {} 度 · 約 NT${}': '≈ {} kWh from the grid · ≈ NT${}',
     '{}：{} kWh，{} 次': '{}: {} kWh, {} sessions', '{}：{} kWh，{} Ah，{} 次': '{}: {} kWh, {} Ah, {} sessions', '（估算 {} kWh）': ' ({} kWh estimated)', '，約 NT${}': ', ≈ NT${}',
     '{}月': function (m) { return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m - 1] || m; },
@@ -531,9 +543,10 @@
   };
 
   if (lang === 'en') {
-    var _alert = window.alert, _confirm = window.confirm;
+    var _alert = window.alert, _confirm = window.confirm, _prompt = window.prompt;
     window.alert = function (m) { return _alert.call(window, tr(String(m))); };
     window.confirm = function (m) { return _confirm.call(window, tr(String(m))); };
+    window.prompt = function (m, d) { return _prompt.call(window, tr(String(m)), d); };
     document.documentElement.lang = 'en';
   }
 

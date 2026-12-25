@@ -729,6 +729,16 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   </div>
 </div>
 
+<!-- 電池紀錄（/battery）：沒有認得的電池就整張不顯示 -->
+<div class="card" id="batt-card" style="display:none">
+  <section-title>🔋 電池紀錄 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></section-title>
+  <div id="batt-box"></div>
+  <div class="en-note">
+    依電池送出的編號分開記錄，看的是同一顆電池前後的變化。容量由充入 Ah 與 SOC 變化推算，充越多越準。<br>
+    數值的意義是從實車資料推測的，不是公開規格，僅供參考，不影響充電。
+  </div>
+</div>
+
 <script>
 // 所有會改變狀態的請求都要帶 X-TES-Request 標頭，韌體端沒有這個標頭就回 403。
 // 目的是擋 CSRF：自訂標頭會強制瀏覽器先送 preflight，而裝置不處理 OPTIONS，
@@ -2474,8 +2484,52 @@ function rowHtml(r){
   return html;
 }
 
+/* ── 電池紀錄（/battery）─────────────────────────────────────────────────── */
+async function loadBattery(){
+  const card=document.getElementById('batt-card');
+  let d;
+  try{const r=await fetch('/battery');if(!r.ok)throw 0;d=await r.json();}
+  catch(e){card.style.display='none';return;}
+  const list=(d.batteries||[]).slice();
+  if(d.cur&&!list.some(b=>b.id===d.cur))list.push({id:d.cur,rated_ah:0,warn:0,sessions:[]});
+  const last=b=>b.sessions.length?b.sessions[b.sessions.length-1].start_epoch:0;
+  list.sort((a,b)=>(b.id===d.cur)-(a.id===d.cur)||last(b)-last(a));
+  document.getElementById('batt-box').innerHTML=list.map(b=>{
+    const ss=b.sessions.slice().reverse(), c=ss.find(s=>s.cap_ah);
+    // 百分比只在電流是量到的時候給：用設定值估的 Ah 會差好幾成
+    const pct=c&&c.meas&&b.rated_ah?`（額定的 ${Math.round(c.cap_ah/b.rated_ah*100)}%）`:'';
+    let h=`<div class="en-head" style="margin-top:12px"><span>電池 <b>${esc(b.id)}</b></span><span>`
+         +(c?`推算容量 <b>${c.cap_ah.toFixed(1)} Ah</b>${pct} · `:'')
+         +(b.rated_ah?`額定 ${b.rated_ah} Ah`:'額定未填')
+         +` <button class="b-refresh" onclick="setRated('${esc(b.id)}',${b.rated_ah})">設定額定容量</button></span></div>`;
+    if(b.warn&1)h+='<div style="color:#fa3;font-size:.8em">⚠ 單體內阻比最早的紀錄明顯變大</div>';
+    if(b.warn&2)h+='<div style="color:#fa3;font-size:.8em">⚠ 單體壓差比最早的紀錄明顯變大</div>';
+    if(!ss.length)return h+'<div class="en-note">這顆電池還沒有紀錄，充電結束後會記下第一筆</div>';
+    h+='<div style="overflow-x:auto"><table class="hist-table"><thead><tr><th>日期</th><th>SOC</th><th>充入</th><th>推算容量</th><th>單體內阻</th><th>最大壓差</th><th>最高溫度</th></tr></thead><tbody>';
+    h+=ss.map(s=>`<tr><td>${s.start_epoch?fmtWhen(s.start_epoch):'—'}</td><td>${s.soc0}→${s.soc1}%</td><td>${s.ah.toFixed(1)} Ah</td>`
+      +`<td>${s.cap_ah?s.cap_ah.toFixed(1)+' Ah'+(s.meas?'':'<span style="color:#555"> (預估)</span>'):'—'}</td>`
+      +`<td>${s.r_mohm?s.r_mohm.toFixed(2)+' mΩ':'—'}</td><td>${s.dv_mv} mV</td><td>${s.temp} °C</td></tr>`).join('');
+    h+='</tbody></table></div>';
+    if(ss.some(s=>!s.meas))h+='<div class="en-note">預估：沒有量到電流，以「最大電流」設定值計算，會有誤差</div>';
+    return h;
+  }).join('');
+  card.style.display=list.length?'':'none';
+}
+async function setRated(id,cur){
+  const v=prompt('這顆電池的額定容量（Ah），0 = 清除',cur||'');
+  if(v===null||v.trim()==='')return;
+  const n=Number(v);
+  if(!(n===0||(n>=1&&n<=500))){alert('請輸入 1–500 的數字');return;}
+  try{
+    const r=await fetch('/battery',{method:'POST',body:JSON.stringify({id,rated_ah:n})});
+    if(!r.ok)throw 0;
+  }catch(e){alert('儲存失敗');}
+  loadBattery();
+}
+
 async function loadHistory(){
   loadEnergy();
+  loadBattery();
   const tbody=document.getElementById('hist-rows');
   tbody.innerHTML='<tr><td colspan="6" style="color:#444;text-align:center;padding:12px">讀取中…</td></tr>';
   try{
