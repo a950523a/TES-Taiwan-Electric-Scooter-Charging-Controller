@@ -38,6 +38,15 @@
 // FAULT_SRC_PSU_LOST 的 ctx_b 標記：有這個位元 = 節點還連著，但電源沒有輸出；低 15 位是當時車端請求（0.1 A）。
 // 沒有這個位元（ctx_b = 0）= 和節點失去連線
 #define PSU_LOST_NO_OUTPUT   0x8000u
+// 閉合主繼電器前等不到電源就緒（藍牙控制板沒連上，或設定值讀不回來）
+#define PSU_LOST_NOT_READY   0x4000u
+#define PSU_READY_WAIT_MS   10000u
+// 反應慢的電源（in->psu_slow_link，2026-12-26）：讀值 1 秒一筆、寫入要讀回，時間都要放長。
+// 它停機時停在最低電流 1 A（不是 0），所以等電流的門檻也要比 1 A 高
+#define ENDING_SLOW_I_A        1.5f
+#define ENDING_SLOW_WAIT_MS  4000u
+#define OC_SLOW_MARGIN_01A     20u
+#define OC_SLOW_MS           6000u
 
 // ─── 私有函數原型 ──────────────────────────────────────────────────────────────
 
@@ -300,6 +309,11 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
 
         switch (sm->precharge_step) {
         case PRECHARGE_STEP_INIT:
+            if (in->psu_not_ready) {
+                if (in->tick_ms - sm->state_start_ms > PSU_READY_WAIT_MS)
+                    enter_fault(sm, out, in->tick_ms, FAULT_SRC_PSU_LOST, 0, PSU_LOST_NOT_READY);
+                break;
+            }
             out->coupler_lock = true;
             sm->status_508.status_flags &= ~C508_ST_STOP_CONTROL;
             sm->status_508.status_flags |=  C508_ST_COUPLER_LOCKED;
@@ -321,7 +335,11 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
             break;
 
         case PRECHARGE_STEP_RELAY_DELAY:
-            if (in->tick_ms - sm->relay_delay_start_ms >= 250u) {
+            if (in->psu_not_ready) {
+                // 上一關過了之後才掉線或改了設定值：車端接觸器已閉合，但我們不把狀態不明的電源接上去
+                if (in->tick_ms - sm->relay_delay_start_ms > PSU_READY_WAIT_MS)
+                    enter_fault(sm, out, in->tick_ms, FAULT_SRC_PSU_LOST, 0, PSU_LOST_NOT_READY);
+            } else if (in->tick_ms - sm->relay_delay_start_ms >= 250u) {
                 out->relay_on           = true;
                 sm->status_508.status_flags |= C508_ST_CHARGING;
                 out->tx_charger_status  = true;
@@ -335,6 +353,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
             sm->state                 = TES_STATE_CHARGING;
             sm->oc_hard_since         = 0;
             sm->no_current_since      = 0;
+            sm->oc_slow_since         = 0;
             sm->state_start_ms        = in->tick_ms;
             sm->timer_running         = true;
             sm->elapsed_seconds       = 0;
@@ -389,8 +408,11 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
         {
             float i_now = in->current_measured ? in->measured_current : in->psu_current;
             bool  hold  = !sm->ending_relay_open && in->psu_connected && in->psu_commandable &&
-                          i_now > ENDING_RELAY_I_A &&
-                          in->tick_ms - sm->state_start_ms < ENDING_RELAY_WAIT_MS;
+                          i_now > (in->psu_slow_link ? ENDING_SLOW_I_A : ENDING_RELAY_I_A) &&
+                          in->tick_ms - sm->state_start_ms <
+                              (in->psu_slow_link ? ENDING_SLOW_WAIT_MS : ENDING_RELAY_WAIT_MS);
+            // 慢的電源等得久：車端接觸器先斷了就不用再等（電流已經是 0，只是讀值還沒更新）
+            if (in->psu_slow_link && (in->vehicle_status.status_flags & V500_ST_CONTACTOR_OPEN)) hold = false;
             out->relay_on = hold;
             if (!hold) sm->ending_relay_open = true;
         }
@@ -620,8 +642,27 @@ static uint16_t reported_current_01a(const tes_sm_t *sm, const tes_sm_inputs_t *
 // 只能停機）。實測超過車端請求不停 —— 由車端自己判斷。
 // 最大電流已經被電源的額定收過（量測節點 15 A），所以上限就是 min(設定, 15 A) + 1.5 A。
 // 回傳 true = 已進入 FAULT；fault_ctx_b 記車端當時的請求，只給顯示用
+//
+// 反應慢的可命令電源（psu_slow_link）例外：命令可能沒送到，別的手機也可能改它的設定，不能只靠
+// 「我們設多少就是多少」。這裡要跟車端請求比，因為車子降請求時電源沒跟著降，正是要抓的情況
 static bool check_over_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
 {
+    if (in->psu_slow_link && in->psu_commandable && in->current_measured) {
+        uint32_t t   = in->tick_ms;
+        uint16_t lim = in->vehicle_status.charge_current_cmd;
+        if (lim > sm->cfg.max_current_01a) lim = sm->cfg.max_current_01a;
+        uint16_t i = measured_01a(in);
+        if (i <= (uint32_t)lim + OC_SLOW_MARGIN_01A) {
+            sm->oc_slow_since = 0;
+        } else if (sm->oc_slow_since == 0) {
+            sm->oc_slow_since = t ? t : 1u;
+        } else if (t - sm->oc_slow_since >= OC_SLOW_MS) {
+            enter_fault(sm, out, t, FAULT_SRC_OVER_CURRENT, i, in->vehicle_status.charge_current_cmd);
+            return true;
+        }
+    } else {
+        sm->oc_slow_since = 0;
+    }
     if (!in->current_measured || in->psu_commandable) {
         sm->oc_hard_since = 0;
         return false;

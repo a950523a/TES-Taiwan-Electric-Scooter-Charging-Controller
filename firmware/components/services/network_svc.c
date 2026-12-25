@@ -21,6 +21,7 @@
 #include "services/network_svc.h"
 #include "services/config_svc.h"
 #include "drivers/psu_driver.h"
+#include "drivers/psu_ble.h"
 #include "drivers/netlog.h"
 #include "drivers/adc_driver.h"
 #include "services/event_bus.h"
@@ -390,7 +391,7 @@ static esp_err_t handle_get_status(httpd_req_t *req)
             if (psu_st.connected && psu_st.caps_known) {
                 cJSON *n = cJSON_CreateObject();
                 cJSON_AddStringToObject(n, "kind", "psu");
-                cJSON_AddStringToObject(n, "link", cfg_snap->psu_transport ? "espnow" : "uart");
+                cJSON_AddStringToObject(n, "link", cfg_snap->psu_transport == 2 ? "ble" : cfg_snap->psu_transport ? "espnow" : "uart");
                 cJSON_AddNumberToObject(n, "type", psu_st.node_type);
                 cJSON_AddNumberToObject(n, "fw_code", psu_st.fw_ver);
                 cJSON_AddBoolToObject  (n, "info_known", psu_st.info_known);
@@ -887,7 +888,7 @@ static esp_err_t handle_post_config(httpd_req_t *req)
     item = cJSON_GetObjectItem(root, "psu_transport");
     if (cJSON_IsNumber(item)) {
         int t = item->valueint;
-        if (t == 0 || t == 1) { new_psu_transport = (uint8_t)t; psu_transport_changed = true; }
+        if (t >= 0 && t <= 2) { new_psu_transport = (uint8_t)t; psu_transport_changed = true; }
     }
 
     // OLED 顯示設定：四個值一起存，沒送的沿用目前值；範圍外的不採用
@@ -2074,6 +2075,167 @@ static const httpd_uri_t s_uri_post_psu_pair_confirm = {
     .uri = "/psu/pair/confirm", .method = HTTP_POST, .handler = handle_post_psu_pair_confirm
 };
 
+// ── GET / POST /psu/ble（藍牙電源控制板，2026-12-26）────────────────────────────
+// 裝置用 14 位十六進位的 id 指定（位址類型＋位址）。密碼只寫入 NVS：不寫 log、任何回應都不帶。
+
+static void ble_id(const uint8_t a[7], char out[15])
+{
+    for (int i = 0; i < 7; i++) snprintf(out + i * 2, 3, "%02x", a[i]);
+}
+
+static bool ble_id_parse(const char *s, uint8_t a[7])
+{
+    if (!s || strlen(s) != 14 || strspn(s, "0123456789abcdef") != 14) return false;
+    for (int i = 0; i < 7; i++) {
+        char h[3] = { s[i * 2], s[i * 2 + 1], 0 };
+        a[i] = (uint8_t)strtoul(h, NULL, 16);
+    }
+    return true;
+}
+
+static esp_err_t handle_get_psu_ble(httpd_req_t *req)
+{
+    const charger_config_t *cfg = config_svc_get();
+    psu_ble_info_t i = psu_ble_get();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject  (o, "running",   i.running);      // false = 要先選藍牙、儲存、重開機
+    cJSON_AddBoolToObject  (o, "selected",  cfg->ble_set);
+    cJSON_AddStringToObject(o, "name",      cfg->ble_name);
+    cJSON_AddBoolToObject  (o, "control",   cfg->ble_control);
+    cJSON_AddBoolToObject  (o, "scanning",  i.scanning);
+    cJSON_AddNumberToObject(o, "state",     i.state);        // psu_ble_state_t
+    cJSON_AddNumberToObject(o, "err",       i.err);          // ccb_err_t
+    cJSON_AddBoolToObject  (o, "ready",     i.ready);
+    cJSON_AddBoolToObject  (o, "target_ok", i.target_ok);
+    cJSON_AddBoolToObject  (o, "testing",   i.testing);
+    cJSON_AddNumberToObject(o, "rssi",      i.rssi);
+    cJSON_AddNumberToObject(o, "conns",     i.n_conn);
+    cJSON_AddNumberToObject(o, "writes",    i.n_writes);
+    if (i.ready) {
+        cJSON_AddNumberToObject(o, "v",      i.d.v);
+        cJSON_AddNumberToObject(o, "a",      i.d.a);
+        cJSON_AddNumberToObject(o, "temp_c", i.d.temp_c);
+        cJSON_AddNumberToObject(o, "in_v",   i.d.in_v);
+        cJSON_AddStringToObject(o, "board",  ccb_state_text(i.d.board_state));
+    }
+    if (i.d.info_known) cJSON_AddNumberToObject(o, "fw", i.d.fw_x100 / 100.0);
+    if (i.d.settings_known) {
+        cJSON_AddNumberToObject(o, "set_v", i.d.set_v_cv / 100.0);
+        cJSON_AddNumberToObject(o, "set_a", i.d.set_i_ca / 100.0);
+        cJSON_AddNumberToObject(o, "v_min", i.d.v_min_cv / 100.0);
+        cJSON_AddNumberToObject(o, "v_max", i.d.v_max_cv / 100.0);
+        cJSON_AddNumberToObject(o, "a_max", (i.d.i_max_ca < CCB_CTRL_I_MAX_CA ? i.d.i_max_ca : CCB_CTRL_I_MAX_CA) / 100.0);
+    }
+    psu_ble_found_t f[PSU_BLE_FOUND_MAX];
+    int n = psu_ble_found(f, PSU_BLE_FOUND_MAX);
+    cJSON *l = cJSON_AddArrayToObject(o, "found");
+    for (int k = 0; k < n; k++) {
+        char id[15];
+        ble_id(f[k].addr, id);
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "id",   id);
+        cJSON_AddStringToObject(e, "name", f[k].name);
+        cJSON_AddNumberToObject(e, "rssi", f[k].rssi);
+        cJSON_AddItemToArray(l, e);
+    }
+    char *s = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (!s) { httpd_resp_send_500(req); return ESP_FAIL; }
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    httpd_resp_sendstr(req, s);
+    free(s);
+    return ESP_OK;
+}
+
+extern volatile float g_adc_cp_voltage;
+
+// 回傳錯誤說明；NULL = 成功
+static const char *psu_ble_action(const cJSON *in)
+{
+    const char *act = cJSON_GetStringValue(cJSON_GetObjectItem(in, "action"));
+    if (!act) return "need action";
+    if (config_svc_get()->psu_transport != PSU_TRANSPORT_BLE || !psu_ble_get().running)
+        return "psu_transport is not Bluetooth (save and reboot first)";
+    if (!strcmp(act, "test_end")) { psu_ble_test_end(); return NULL; }
+    if (charger_is_busy()) return "charging — stop first";
+
+    if (!strcmp(act, "scan")) { psu_ble_scan(); return NULL; }
+    if (!strcmp(act, "forget")) {
+        if (config_svc_set_ble(NULL, NULL, NULL) != ESP_OK) return "save failed";
+        psu_driver_set_ble_control(false);
+        psu_ble_select(NULL, NULL);
+        return NULL;
+    }
+    if (!strcmp(act, "select")) {
+        uint8_t addr[7];
+        const char *pass = cJSON_GetStringValue(cJSON_GetObjectItem(in, "pass"));
+        if (!ble_id_parse(cJSON_GetStringValue(cJSON_GetObjectItem(in, "id")), addr)) return "bad id";
+        if (!pass || !pass[0] || strlen(pass) > CCB_PASS_MAX) return "bad password";
+        // 只收掃描到的：名稱已經在那裡檢查過是支援的型號
+        psu_ble_found_t f[PSU_BLE_FOUND_MAX];
+        int n = psu_ble_found(f, PSU_BLE_FOUND_MAX), k = 0;
+        while (k < n && memcmp(f[k].addr, addr, 7) != 0) k++;
+        if (k == n) return "device not in the scan list";
+        if (config_svc_set_ble(addr, f[k].name, pass) != ESP_OK) return "save failed";
+        psu_driver_set_ble_control(false);
+        psu_ble_select(addr, pass);
+        return NULL;
+    }
+    if (!strcmp(act, "control")) {
+        const cJSON *on = cJSON_GetObjectItem(in, "on");
+        if (!cJSON_IsBool(on)) return "need on:true|false";
+        if (cJSON_IsTrue(on) && !config_svc_get()->ble_set) return "no device selected";
+        if (config_svc_set_ble_control(cJSON_IsTrue(on)) != ESP_OK) return "save failed";
+        psu_driver_set_ble_control(cJSON_IsTrue(on));
+        return NULL;
+    }
+    if (!strcmp(act, "test")) {
+        const cJSON *v = cJSON_GetObjectItem(in, "v"), *a = cJSON_GetObjectItem(in, "a");
+        psu_ble_info_t i = psu_ble_get();
+        if (!cJSON_IsNumber(v) || !cJSON_IsNumber(a)) return "need v and a";
+        if (!i.ready || !i.d.settings_known) return "supply not ready";
+        if (g_adc_cp_voltage > 1.0f) return "unplug the vehicle first";
+        if (!(v->valuedouble * 100.0 >= i.d.v_min_cv && v->valuedouble * 100.0 <= i.d.v_max_cv)) return "voltage out of range";
+        if (!(a->valuedouble >= 1.0 && a->valuedouble * 100.0 <= CCB_CTRL_I_MAX_CA && a->valuedouble * 100.0 <= i.d.i_max_ca))
+            return "current out of range";
+        psu_ble_test((float)v->valuedouble, (float)a->valuedouble);
+        return NULL;
+    }
+    return "unknown action";
+}
+
+static esp_err_t handle_post_psu_ble(httpd_req_t *req)
+{
+    if (!csrf_ok(req)) return ESP_FAIL;
+    char buf[256];
+    if (req->content_len >= sizeof buf) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body"); return ESP_FAIL; }
+    int got = 0;
+    while (got < (int)req->content_len) {
+        int r = httpd_req_recv(req, buf + got, req->content_len - got);
+        if (r <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body"); return ESP_FAIL; }
+        got += r;
+    }
+    buf[got] = '\0';
+    cJSON *in = cJSON_Parse(buf);
+    memset(buf, 0, sizeof buf);              // 可能有密碼
+    const char *err = in ? psu_ble_action(in) : "bad JSON";
+    cJSON_Delete(in);
+    char out[96];
+    if (err) snprintf(out, sizeof out, "{\"ok\":false,\"error\":\"%s\"}", err);
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    httpd_resp_sendstr(req, err ? out : "{\"ok\":true}");
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_get_psu_ble = {
+    .uri = "/psu/ble", .method = HTTP_GET, .handler = handle_get_psu_ble
+};
+static const httpd_uri_t s_uri_post_psu_ble = {
+    .uri = "/psu/ble", .method = HTTP_POST, .handler = handle_post_psu_ble
+};
+
 // 配對進度（/status 與 /hw.json 共用）
 static void psu_pair_json(cJSON *root)
 {
@@ -2977,7 +3139,7 @@ static void start_http_server(void)
 {
     httpd_config_t cfg  = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size        = 8192;
-    cfg.max_uri_handlers  = 36;   // 目前註冊 34 個，留餘裕
+    cfg.max_uri_handlers  = 40;   // 目前註冊 37 個，留餘裕
     cfg.recv_wait_timeout = 30;   // allow slow WiFi during firmware upload
     cfg.open_fn           = http_sock_open;
     // 名額滿了就關掉最久沒用的那條，而不是拒絕新的。沒開時（2026-10-14 前）幾支手機進出家門
@@ -3021,6 +3183,8 @@ static void start_http_server(void)
     httpd_register_uri_handler(s_server, &s_uri_post_node_upload);
     httpd_register_uri_handler(s_server, &s_uri_post_psu_pair);
     httpd_register_uri_handler(s_server, &s_uri_post_psu_pair_confirm);
+    httpd_register_uri_handler(s_server, &s_uri_get_psu_ble);
+    httpd_register_uri_handler(s_server, &s_uri_post_psu_ble);
     httpd_register_uri_handler(s_server, &s_uri_get_mqtt_link);
     httpd_register_uri_handler(s_server, &s_uri_get_hw_page);
     httpd_register_uri_handler(s_server, &s_uri_get_hw_board);
@@ -3081,9 +3245,11 @@ void network_svc_start(void)
     // 關閉 WiFi 省電。ESP-IDF 的 STA 預設是 WIFI_PS_MIN_MODEM，無線電只在
     // 每 3 個 beacon（約 307ms）醒來一次，每次 TCP 往返都要等，網頁會慢到像離線。
     // 這台裝置是市電供電的固定設備，省那點電流沒有意義。
-    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
+    // 電源走藍牙時例外：WiFi 和藍牙共用一支天線，IDF 規定一定要開省電（不開會直接 abort）
+    bool ble = config_svc_get()->psu_transport == PSU_TRANSPORT_BLE;
+    esp_err_t ps = esp_wifi_set_ps(ble ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
     if (ps != ESP_OK) {
-        ESP_LOGW(TAG, "esp_wifi_set_ps(NONE) failed: %s", esp_err_to_name(ps));
+        ESP_LOGW(TAG, "esp_wifi_set_ps failed: %s", esp_err_to_name(ps));
     }
 
     // 20 MHz（2026-12-25）：預設的 40 MHz 在公寓的 2.4 GHz 會吃到隔壁頻道的干擾，封包一直掉。

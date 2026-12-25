@@ -875,6 +875,27 @@ OLED status screen:
 - **Timer 模式**：第二行 `54.2V  12.3A`，第三行 `SOC:72%  1h23m/2h00m`（已充時間/目標充電時長）
 - **kWh 模式**：第二行 `54.2V  12.3A`，第三行 `0.85/1.5kWh  1h23m`（已充入/目標＋剩餘時間；沒接 PSU 時 `~0.85/1.5kWh`，≥10 kWh 改一位小數）。SOC 放不下，網頁與 App 有
 
+### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`, NOT tested on hardware)
+
+`psu_transport` = 2. The charger is a BLE central (NimBLE) to a control board that drives a rectifier module.
+Files: `ccb_link.c` (protocol, login, set/read-back logic; pure C, `test/test_ccb_link.c`), `psu_ble.c` (scan,
+connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it to `psu_status_t`).
+
+- **The board keeps its output on after Bluetooth drops** (measured by the user). So a link loss while charging opens the
+  main relay (`FAULT_SRC_PSU_LOST`), and the first thing written after reconnecting is the lowest current (1 A).
+  Stopping also means "lowest current", never output off: the charger's own 12 V comes from the same output.
+- **Control is off by default** (NVS `ble_ctl`), and changing the device or password turns it off again. Off =
+  readings only: the state machine sees "no PSU to depend on" (`monitor_only`) but uses the measured current.
+  On = `psu_slow_link` + `psu_not_ready`: the relay cannot close until the values are written **and read back**;
+  10 s without that → `PSU_LOST` with `ctx_b` 0x4000. ENDING waits ≤ 4 s for the current to fall; over-current is
+  6 s (readings arrive once a second). Set current is capped at 15 A. Tests: `test/test_slow_psu.c`.
+- The user enters their own device password. NVS only: never in a log, `GET /config` or `GET /psu/ble`.
+- WiFi must use `WIFI_PS_MIN_MODEM` with Bluetooth on (coexistence); other transports keep `WIFI_PS_NONE` and give the
+  Bluetooth memory back (`esp_bt_mem_release`).
+- **`sdkconfig.defaults` changed: move the old `sdkconfig` away before building**, or Bluetooth stays off and it won't compile.
+- Unknown until tested: whether set commands wear the board's flash, how fast they act, WiFi/BLE coexistence, RAM.
+  Order: readings → web set-point test into a dummy load → low-current charge.
+
 ### OLED: Chinese, animations, screensaver (2026-10-17)
 
 **Language** — NVS `oled_lang` (0 中文, default; 1 English). Every Chinese string is written
@@ -2154,6 +2175,8 @@ shows 離線 without affecting the others.
 | POST | `/reboot` | Restart after 500 ms. **409** while charging (PARAM_EXCHANGE … ENDING) — `restart_svc`, same reason as the OTA check; an unreadable state counts as busy. The web UI button confirms first, then waits for the unit to come back and reloads |
 | POST | `/psu/pair` | Start ESP-NOW pairing (requires psu_transport=1, charger idle); progress and code in `/status` → `psu_pair` |
 | POST | `/psu/pair/confirm` | `{"accept":true}` = codes match, `false` = cancel (same as START / STOP on the unit) |
+| GET | `/psu/ble` | Bluetooth control board: state, readings, set values, scan list (`psu_transport` = 2). Never contains the password |
+| POST | `/psu/ble` | `{"action":"scan"\|"select"\|"forget"\|"control"\|"test"\|"test_end"}` — select: `id`, `pass`; control: `on`; test: `v`, `a`. Refused while charging; test also needs CP off |
 | GET | `/mqtt/link` | Cloud PWA URL with broker/topic fragment |
 | GET | `/hw` | Hardware status page (board drawing + live pin/ADC/PSU/CAN/system state) |
 | GET | `/hw.json` | Data for `/hw`, polled every 500 ms |

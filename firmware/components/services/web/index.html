@@ -504,6 +504,37 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
         <input type="radio" name="psu_transport" id="pt1" value="1" onchange="updatePsuUI()" style="accent-color:#48f">
         <span>ESP-NOW（無線）<span style="font-size:.7em;background:#553300;color:#ffa;padding:1px 4px;border-radius:3px;vertical-align:middle;margin-left:4px">Beta</span></span>
       </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="radio" name="psu_transport" id="pt2" value="2" onchange="updatePsuUI()" style="accent-color:#48f">
+        <span>藍牙控制板<span style="font-size:.7em;background:#553300;color:#ffa;padding:1px 4px;border-radius:3px;vertical-align:middle;margin-left:4px">Beta</span></span>
+      </label>
+    </div>
+    <div id="psu-ble-panel" style="display:none">
+      <div id="ble-need-save" style="font-size:.82em;color:#db4;margin-bottom:8px">先儲存設定並重新啟動，藍牙才會開啟。</div>
+      <div id="ble-main" style="display:none">
+        <div id="ble-state" style="font-size:.85em;margin-bottom:4px"></div>
+        <div id="ble-read" style="font-size:.82em;color:#9ab;margin-bottom:8px;line-height:1.6"></div>
+        <button class="b-scan" id="ble-scan-btn" onclick="bleAct({action:'scan'})">🔍 搜尋裝置</button>
+        <button class="b-scan" id="ble-forget-btn" onclick="bleForget()">移除裝置</button>
+        <div id="ble-found" style="margin-top:8px"></div>
+        <div id="ble-ctl-box" style="display:none;border-top:1px solid #222;margin-top:10px;padding-top:10px">
+          <div class="lbl2" style="margin-bottom:6px">設定測試（先接假負載，不要接車）</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input type="number" id="ble-tv" step="0.1" style="width:90px" aria-label="測試電壓"><span>V</span>
+            <input type="number" id="ble-ta" step="0.5" min="1" max="15" value="1" style="width:80px" aria-label="測試電流"><span>A</span>
+            <button class="b-scan" onclick="bleTest()">寫入</button>
+            <button class="b-scan" id="ble-tend" onclick="bleAct({action:'test_end'})">結束測試</button>
+          </div>
+          <div id="ble-test-st" style="font-size:.78em;color:#888;margin-top:6px;line-height:1.5">結束測試後，控制板會停在最後寫入的設定。</div>
+          <div class="chk-row" style="margin-top:12px">
+            <input type="checkbox" id="ble-ctl" onchange="bleControl(this)">
+            <span>充電時由控制器設定電壓與電流</span>
+          </div>
+          <div style="font-size:.75em;color:#888;margin-top:6px;line-height:1.6">關閉時只顯示讀值，電壓電流照控制板自己的設定。開啟後最大電流限 15 A；沒連上或設定沒確認，就不會開始充電。<br>
+            藍牙斷線後電源仍會繼續輸出：充電中斷線時，控制器會斷開主接觸器並停止充電。</div>
+        </div>
+        <div id="ble-msg" style="font-size:.8em;margin-top:6px"></div>
+      </div>
     </div>
     <div id="psu-espnow-panel" style="display:none">
       <div id="psu-pair-status" style="font-size:.82em;color:#555;margin-bottom:8px">配對狀態：讀取中…</div>
@@ -835,13 +866,16 @@ const FAULTS={
  // ctx_b 的 0x8000（2026-12-08）= 連線還在、但電源沒有輸出：車輛要求電流，量到的電流（量測節點或聯明回報）卻連續 10 秒幾乎 0 A
  // （插座斷電、電源停止輸出時，車輛不會自己斷接觸器，電池會倒灌回電源）。低 15 位 = 當時車輛的請求（0.1 A）。
  // 充電紀錄只存 ctx_a（b 傳 0），分不出兩種，所以 b 沒有 0x8000 時標題一律「電源斷線或沒有輸出」，即時面板靠 why 說清楚
- 5:{title:(a,b)=>(b&0x8000)?'電源沒有輸出':'電源斷線或沒有輸出',
+ // 0x4000（2026-12-26）= 藍牙控制的電源 10 秒內沒有就緒，主接觸器沒有閉合過
+ 5:{title:(a,b)=>(b&0x8000)?'電源沒有輸出':(b&0x4000)?'電源沒有就緒':'電源斷線或沒有輸出',
     why:(a,b)=>(b&0x8000)
       ?`充電進行 ${a} 秒後，車輛要求 <b>${V(b&0x7FFF)} A</b>，量到的電流卻連續 10 秒幾乎是 0 A，已停止充電。`
+      :(b&0x4000)?'等了 10 秒，藍牙電源沒有連上，或設定的電壓電流沒有確認，所以沒有開始充電。'
       :`充電進行 ${a} 秒後與 PSU 失去通訊，已立即停止輸出。`,
     act:(a,b)=>(b&0x8000)
       ?'檢查電源的插座有沒有電、電源有沒有輸出。旋鈕電源：旋鈕電壓要比電池電壓高；有接電流量測節點的話，也檢查它的接線方向。'
-      :'檢查 PSU 電源是否正常；UART 模式檢查接線，ESP-NOW 模式檢查距離與配對狀態。'},
+      :(b&0x4000)?'到「PSU 電源設定」看藍牙連線狀態與密碼；確認手機 App 沒有連著控制板（它一次只能連一個裝置）。'
+      :'檢查 PSU 電源是否正常；UART 模式檢查接線，ESP-NOW 模式檢查距離與配對狀態；藍牙模式檢查控制板有沒有電、距離是否太遠。'},
  6:{title:(a)=>(a&1)?'車輛判定供電異常':'車輛電池異常',
     why:(a,b)=>{
       const f=bitNames(a,V500_FAULT_BITS);
@@ -1080,6 +1114,9 @@ async function poll(){
         }else{
           pdot='#555';ptxt=(d.psu_pair&&d.psu_pair.needs_repair)?'ESP-NOW 需重新配對':'ESP-NOW 未配對';
         }
+      }else if(pt===2){
+        pdot=pc?(rssi>-80?'#4d4':'#db4'):(ph?'#f55':'#555');
+        ptxt=pc?`藍牙 ${rssi}dBm`:ph?'藍牙失連':'藍牙未配對';
       }else{
         pdot=pc?'#4d4':'#555';
         ptxt='UART '+(pc?'✓':'---');
@@ -1620,7 +1657,7 @@ function collectCfg(){
     sched_stop_en:document.getElementById('sched-stop-en').checked,
     sched_stop_min:timeToMin(document.getElementById('sched-stop').value),
     auto_start:document.getElementById('auto-start-en').checked,
-    psu_transport:document.getElementById('pt1').checked?1:0,
+    psu_transport:document.getElementById('pt2').checked?2:document.getElementById('pt1').checked?1:0,
     ...(HAS_ENERGY?{stop_energy:num(document.getElementById('cse').value,null)}:{}),
     ...(HAS_OLED?{
       oled_lang:radioVal('olang',0), oled_anim:radioVal('oanim',0),
@@ -2574,6 +2611,87 @@ function checkAutoStart(){
 function updatePsuUI(){
   const en=document.getElementById('pt1').checked;
   document.getElementById('psu-espnow-panel').style.display=en?'block':'none';
+  const ble=document.getElementById('pt2').checked;
+  document.getElementById('psu-ble-panel').style.display=ble?'block':'none';
+  if(ble)blePoll();
+}
+
+// ── 藍牙電源控制板（GET／POST /psu/ble）──
+// 錯誤碼對應 drivers/ccb_link.h 的 ccb_err_t；狀態對應 psu_ble_state_t
+const BLE_ST=['還沒選裝置','連線中…','登入中…','已連線','密碼錯誤'];
+const BLE_ERR=['','密碼錯誤：重新搜尋並輸入正確的密碼','登入沒有回應','沒有收到有效讀值','設定寫入後讀不回來','目標電壓低於控制板的下限'];
+const BLE_API_ERR={'charging — stop first':'充電中，請先停止','unplug the vehicle first':'請先拔掉充電槍','supply not ready':'電源還沒連上',
+  'voltage out of range':'電壓超出控制板範圍','current out of range':'電流要在 1～15 A 之間，而且不超過控制板上限',
+  'bad password':'密碼不能空白，最多 32 個字元','device not in the scan list':'請重新搜尋裝置'};
+let bleTimer=null,bleFoundKey='';
+
+function bleMsg(t,bad){const m=document.getElementById('ble-msg');m.textContent=t;m.style.color=bad?'#f55':'#4d4';}
+
+async function blePoll(){
+  clearTimeout(bleTimer);
+  if(!document.getElementById('pt2').checked)return;
+  if(!document.hidden){
+    try{renderBle(await(await fetch('/psu/ble')).json());}catch(e){}
+  }
+  bleTimer=setTimeout(blePoll,2000);
+}
+
+function renderBle(b){
+  const $=id=>document.getElementById(id);
+  $('ble-need-save').style.display=b.running?'none':'block';
+  $('ble-main').style.display=b.running?'block':'none';
+  if(!b.running)return;
+  const st=$('ble-state');
+  st.textContent=(b.name?b.name+'：':'')+(BLE_ST[b.state]||'')+(b.ready?` ${b.rssi}dBm`:'')+(b.err&&b.state!==4?'（'+BLE_ERR[b.err]+'）':'');
+  if(b.state===4)st.textContent+='。'+BLE_ERR[1];
+  st.style.color=b.ready?'#4d4':b.state===4?'#f55':'#db4';
+  $('ble-read').textContent=(b.ready?`${b.v.toFixed(1)} V　${b.a.toFixed(2)} A　${b.temp_c.toFixed(0)} °C　${b.board}`:'')
+    +(b.set_v!==undefined?`　設定 ${b.set_v.toFixed(1)} V／${b.set_a.toFixed(1)} A`:'');
+  $('ble-forget-btn').style.display=b.selected?'':'none';
+  const sb=$('ble-scan-btn');sb.disabled=b.scanning;sb.textContent=b.scanning?'搜尋中…':'🔍 搜尋裝置';
+  // 名稱來自無線電，一律用 textContent
+  const key=JSON.stringify(b.found.map(f=>f.id));
+  if(key!==bleFoundKey){
+    bleFoundKey=key;
+    const box=$('ble-found');box.textContent='';
+    b.found.forEach(f=>{
+      const row=document.createElement('div');row.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px';
+      const nm=document.createElement('span');nm.textContent=`${f.name} (${f.rssi}dBm)`;nm.style.cssText='flex:1;min-width:140px;font-size:.85em';
+      const pw=document.createElement('input');pw.type='password';pw.maxLength=32;pw.placeholder='裝置密碼';pw.autocomplete='off';pw.style.width='130px';
+      const bt=document.createElement('button');bt.className='b-scan';bt.textContent='連線';
+      bt.onclick=async()=>{if(await bleAct({action:'select',id:f.id,pass:pw.value}))pw.value='';};
+      row.append(nm,pw,bt);box.append(row);
+    });
+  }
+  $('ble-ctl-box').style.display=b.selected?'block':'none';
+  $('ble-ctl').checked=b.control;
+  const tv=$('ble-tv');
+  if(b.v_min!==undefined){tv.min=b.v_min;tv.max=b.v_max;if(!tv.value&&document.activeElement!==tv)tv.value=b.set_v;}
+  $('ble-tend').disabled=!b.testing;
+  $('ble-test-st').textContent=b.testing?(b.target_ok?'✓ 已寫入並讀回確認':'寫入中，等待讀回確認…'):'結束測試後，控制板會停在最後寫入的設定。';
+}
+
+async function bleAct(body){
+  try{
+    const r=await(await fetch('/psu/ble',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+    bleMsg(r.ok?'':'✗ '+(BLE_API_ERR[r.error]||r.error||'失敗'),!r.ok);
+    blePoll();
+    return r.ok;
+  }catch(e){bleMsg('✗ 連線錯誤',true);return false;}
+}
+
+function bleForget(){if(confirm('移除這個裝置？密碼會一併刪除，控制也會關閉。'))bleAct({action:'forget'});}
+
+function bleTest(){
+  const v=parseFloat(document.getElementById('ble-tv').value),a=parseFloat(document.getElementById('ble-ta').value);
+  if(!confirm(`把電源設成 ${v} V、${a} A？電源輸出端會立刻改變，請確認沒有接車。`))return;
+  bleAct({action:'test',v,a});
+}
+
+async function bleControl(el){
+  const on=el.checked;
+  if(on&&!confirm('開啟前請先用假負載做過設定測試，確認電壓電流都跟著改變。確定開啟？')){el.checked=false;return;}
+  if(!await bleAct({action:'control',on}))el.checked=!on;
 }
 
 async function startPsuPair(){

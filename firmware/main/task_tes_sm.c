@@ -436,7 +436,9 @@ void task_tes_sm(void *arg)
         inputs.measured_voltage = g_adc_output_voltage;
 
         psu_status_t psu = psu_driver_get_status();
-        inputs.psu_connected = psu.connected;
+        inputs.psu_connected = psu.connected && !psu.monitor_only;   // 只看不控制：斷線不停充
+        inputs.psu_slow_link = psu.slow_link;
+        inputs.psu_not_ready = psu.not_ready;
         inputs.psu_voltage   = psu.voltage;
         inputs.psu_current   = psu.current;
 

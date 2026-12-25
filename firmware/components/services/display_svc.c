@@ -10,6 +10,7 @@
 #include "drivers/display_driver.h"
 #include "drivers/led_driver.h"
 #include "drivers/psu_driver.h"
+#include "drivers/psu_ble.h"
 #include "drivers/adc_driver.h"
 #include "tes_protocol/tes_sm.h"
 #include "services/event_bus.h"   // for EVT_BUTTON_* enum values
@@ -337,6 +338,13 @@ static void item_label(int item, char *buf, size_t bufsz)
             else
                 snprintf(buf, bufsz, "%s%s", p,
                          pst.fail_streak > 0 ? L("TxFail", ZH("傳送失敗")) : L("Lost", ZH("失聯")));
+        } else if (cfg->psu_transport == PSU_TRANSPORT_BLE) {
+            psu_ble_info_t b = psu_ble_get();
+            const char *p = L("PSU BT: ", ZH("電源藍牙: "));
+            if (b.ready)                               snprintf(buf, bufsz, "%s%ddBm", p, (int)b.rssi);
+            else if (!cfg->ble_set)                    snprintf(buf, bufsz, "%s%s", p, L("NoPair", ZH("未配對")));
+            else if (b.state == PSU_BLE_AUTH_FAILED)   snprintf(buf, bufsz, "%s%s", p, L("BadPass", ZH("密碼錯")));
+            else                                       snprintf(buf, bufsz, "%s%s", p, L("Lost", ZH("失聯")));
         } else {
             snprintf(buf, bufsz, "%s%s", L("PSU UART: ", ZH("電源有線: ")),
                      pst.connected ? "OK" : "---");
@@ -667,6 +675,11 @@ static void fault_src_text(uint8_t src, uint16_t ctx_a, uint16_t ctx_b, const ch
             *l1 = L("PSU no output",      ZH("電源沒有輸出"));
             *l2 = L("Check outlet / PSU", ZH("檢查插座與電源")); break;
         }
+        // 0x4000 = 藍牙控制的電源 10 秒內沒連上、或設定值沒確認（主繼電器沒閉合過）
+        if (ctx_b & 0x4000u) {
+            *l1 = L("PSU not ready",      ZH("電源沒有就緒"));
+            *l2 = L("Check BT / password", ZH("檢查藍牙與電源")); break;
+        }
         *l1 = L("PSU disconnected",   ZH("電源斷線"));
         *l2 = L("Check PSU power / link", ZH("檢查電源與連線")); break;
     case FAULT_SRC_BMS_FAULT:
@@ -720,6 +733,7 @@ static void fault_detail(const tes_snapshot_t *s, char *buf, size_t bufsz)
         if (b & 0x8000u) {
             snprintf(buf, bufsz, "0A for 10s, car %.1fA", (b & 0x7FFFu) / 10.0f); break;
         }
+        if (b & 0x4000u) { snprintf(buf, bufsz, "waited 10s for the PSU"); break; }
         snprintf(buf, bufsz, "after %us of charging", (unsigned)a); break;
     case FAULT_SRC_BMS_FAULT: {
         // 0x500 byte0 的位元名稱（TES-0D-02-01 表 16）。多個同時成立時只顯示
@@ -1497,7 +1511,7 @@ void display_svc_tick(void)
     led_driver_set_beacon_enable(cfg->beacon_unlocked);
     led_driver_set_beacon_soc(snap.soc);
     // ESP-NOW 配對但失連 → STANDBY 下紅燈每秒短閃（亮 0.1 s）
-    led_driver_set_psu_warn(cfg->psu_transport == PSU_TRANSPORT_ESPNOW
+    led_driver_set_psu_warn(cfg->psu_transport != PSU_TRANSPORT_UART
                             && psu_driver_has_peer()
                             && !psu_driver_get_status().connected);
     led_driver_tick();
