@@ -1577,11 +1577,14 @@ Measured on one V1.3 unit in a home with two access points of the same name, bot
 | | 802.11n | b/g only |
 |---|---|---|
 | strong Wi-Fi 7 router | first download fast, then it collapses: 112 → 55 → 13 KB/s, 144 → 54 → 16 → 5; a 1.4 MB upload took 504 s | 57–177 KB/s, no collapse; upload 26 s |
-| weak older node | 80–170 KB/s, upload 11 s | not measured alone |
-| joining the strong router | 4 to 20 attempts (reasons 2, 4, 201), up to 3 minutes | first attempt, 14 s after reset |
+| weak older node | 73–180 KB/s, upload 11 s; one upload stopped dead at 216 KB for 90 s | upload 11 s; `/control` (37 KB) ×12 in 0.15–0.37 s |
 
-So it is an interoperability problem between this chip's 11n and that router, not signal, transmit power (20 / 13 / 8.5 dBm:
+**A separate problem: the strong router sometimes refuses to let the unit join** (reasons 4, 2, 201) for minutes, with 11n *and* with b/g
+(24 attempts in 178 s; other times the first or fourth attempt works). Cause unknown; the fix is moving on to the other access point.
+
+The slow transfers are an interoperability problem between this chip's 11n and that router, not signal, transmit power (20 / 13 / 8.5 dBm:
 same), internal RAM or TCP PCBs. The exact 11n feature at fault was not isolated (A-MPDU off was not measured on that router).
+With the released fix on the device: `/status` p50 34–38 ms, max 150 (was p50 504, p90 2649); `/control` 0.15–0.37 s (was 3.4–19 s).
 It explains the "fast once, then collapses" pattern in the notes below. Fixes, all in `network_svc.c`:
 - **`wifi_try_connect()` joins with b/g; after two failures in a row it tries b/g/n twice, and so on in turn** (`s_tries`).
   11n stays as the fallback for routers that refuse b/g. `/hw.json` → `wifi.n11` says which one is in use.

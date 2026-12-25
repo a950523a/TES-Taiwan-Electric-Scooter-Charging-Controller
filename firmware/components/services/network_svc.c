@@ -2698,8 +2698,8 @@ static void wifi_try_connect(const wifi_list_t *wl, int idx, const wifi_ap_recor
         memcpy(w.sta.bssid, ap->bssid, 6);
         memcpy(s_try_bssid, ap->bssid, 6);
     }
-    // 先用 b/g，連兩次都失敗才換 b/g/n 試兩次，如此輪流（2026-12-25）：有的路由器跟這顆晶片用 11n 會
-    // 連不上（要試四次以上）、連上後大一點的傳輸越傳越慢（112 → 13 KB/s），改 b/g 一次就上、一直有 60–170 KB/s。
+    // 先用 b/g，連兩次都失敗才換 b/g/n 試兩次，如此輪流（2026-12-25）：有的路由器跟這顆晶片用 11n，
+    // 大一點的傳輸會越傳越慢（112 → 13 KB/s），上傳韌體會停住；改 b/g 一直有 57–177 KB/s。
     // 網頁和 OTA 用不到 11n 的速率；留著 11n 是給只收 11n 的路由器
     bool n11 = (s_tries++ & 2) != 0;
     esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | (n11 ? WIFI_PROTOCOL_11N : 0));
