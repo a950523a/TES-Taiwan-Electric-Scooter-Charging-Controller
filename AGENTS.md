@@ -483,6 +483,10 @@ bytes, extra IDs); a byte that changed during the session prints as `--`. **No v
 table: record `SIG` per vehicle first. The byte order of the 16-byte identifiers (0x580 first) is an assumption.
 Extended (29-bit) IDs are not told apart from standard ones by `can_driver`. Host test: `firmware/test/test_vehicle_ext.c`.
 
+**I2C uses the `i2c_master` driver; never go back to the legacy `driver/i2c.h` (2026-12-26).** The legacy driver enables the interrupt before it
+sets `status`; an ISR in that gap returns without clearing it and is re-entered forever, until the interrupt watchdog resets the charger (`int_wdt`).
+Captured on a real unit under heavy radio load. It can happen in any mode, only less often.
+
 **V2 Hardware GPIO (for reference):** buttons (39-42), LEDs (5-7), relays (9-11), CAN (17/18), I2C SDA/SCL (16/15), PSU UART (43/44). ADS1115 at 0x48. CP divider: 150 Ω / 51 Ω.
 
 ---
