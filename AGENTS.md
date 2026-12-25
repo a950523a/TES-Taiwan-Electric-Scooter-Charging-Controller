@@ -875,7 +875,7 @@ OLED status screen:
 - **Timer 模式**：第二行 `54.2V  12.3A`，第三行 `SOC:72%  1h23m/2h00m`（已充時間/目標充電時長）
 - **kWh 模式**：第二行 `54.2V  12.3A`，第三行 `0.85/1.5kWh  1h23m`（已充入/目標＋剩餘時間；沒接 PSU 時 `~0.85/1.5kWh`，≥10 kWh 改一位小數）。SOC 放不下，網頁與 App 有
 
-### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`; connects on hardware, login/readings/control NOT verified)
+### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`; login, readings and reconnect verified on hardware; set commands NOT verified)
 
 `psu_transport` = 2. The charger is a BLE central (NimBLE) to a control board that drives a rectifier module.
 Files: `ccb_link.c` (protocol, login, set/read-back logic; pure C, `test/test_ccb_link.c`), `psu_ble.c` (scan,
