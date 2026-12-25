@@ -468,7 +468,7 @@ opposite polarity (1 = stopped). Labels fixed; the transmitted values are unchan
 | 0x501 | Vehicle -> Charger | SOC, max charge time, ETA |
 | 0x5F0 | Vehicle -> Charger | Emergency flags |
 | 0x508 | Charger -> Vehicle | Charger status, available voltage/current |
-| 0x509 | Charger -> Vehicle | Actual output voltage/current, remaining time |
+| 0x509 | Charger -> Vehicle | Actual output voltage/current, remaining time, rated power (= Max Voltage x Max Current, follows the settings; computed only at boot until 2026-12-25) |
 | 0x5F8 | Charger -> Vehicle | Emergency stop |
 
 **Outside the standard — `services/vehicle_ext.c` (2026-12-25, for vehicle identification).** TES-0D-02-01 table 15/16

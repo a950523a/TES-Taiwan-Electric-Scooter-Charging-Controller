@@ -63,6 +63,13 @@ static void enter_ending   (tes_sm_t *sm, tes_sm_outputs_t *out, uint32_t tick_m
 static void enter_emergency(tes_sm_t *sm, tes_sm_outputs_t *out, uint32_t tick_ms,
                             uint8_t src, uint16_t ctx_a);
 
+// 0x509 額定功率（50 W/bit，表 16 上限 12700 W）＝設定的電壓 × 電流
+static uint8_t rated_power_50w(uint16_t v_01v, uint16_t i_01a)
+{
+    uint32_t u = (uint32_t)v_01v * i_01a / 100u / 50u;
+    return (uint8_t)(u > 254u ? 254u : u);
+}
+
 // ─── 公開 API ─────────────────────────────────────────────────────────────────
 
 void tes_sm_init(tes_sm_t *sm, const tes_sm_config_t *cfg)
@@ -78,8 +85,7 @@ void tes_sm_init(tes_sm_t *sm, const tes_sm_config_t *cfg)
 
     // 初始化 0x509 廣播值
     sm->params_509.seq_num            = 18; // 硬編碼
-    uint32_t rated_w = (cfg->max_voltage_01v / 10u) * (cfg->max_current_01a / 10u);
-    sm->params_509.rated_power_50w    = (uint8_t)(rated_w / 50u);
+    sm->params_509.rated_power_50w    = rated_power_50w(cfg->max_voltage_01v, cfg->max_current_01a);
     sm->params_509.remaining_time_min = 0xFFFF;
 }
 
@@ -94,6 +100,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
     sm->status_508.available_voltage    = in->max_voltage_01v;
     sm->status_508.available_current    = in->max_current_01a;
     sm->status_508.fault_detect_voltage = in->max_voltage_01v;
+    sm->params_509.rated_power_50w      = rated_power_50w(in->max_voltage_01v, in->max_current_01a);
 
     // 更新 BMS SOC
     sm->soc = in->vehicle_params.soc;
