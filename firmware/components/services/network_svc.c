@@ -92,8 +92,12 @@ static volatile bool     s_retry_req;
 static volatile bool     s_scan_ready;       // 背景掃描做完了，等 task_network 讀結果
 static volatile int      s_disc_reason = -1; // 上次斷線／連失敗的原因（log 在 tick 印，事件任務堆疊太小）
 static volatile bool     s_disc_was_try;
-static volatile uint32_t s_fail_mask;        // 這一輪連失敗的清單索引
-static int               s_try_idx = -1;
+static wifi_bad_t        s_bad_ap;           // 這一輪連失敗的 AP（BSSID）
+static volatile bool     s_bad_pending;      // 事件任務交給 network_svc_wifi_tick 記進 s_bad_ap
+static volatile bool     s_bad_clear;        // 連上了：下次斷線從頭挑
+static uint8_t           s_bad_bssid[6];
+static volatile uint8_t  s_tries;            // 上次連上之後試了幾次（決定用不用 11n）
+static uint8_t           s_try_bssid[6];     // 正在連哪一台，全 0 = 驅動自己挑
 static char              s_try_ssid[33];
 static char              s_sta_ssid[33];     // 目前連上的
 static bool              s_ap_secure;        // 目前這個熱點有沒有加密
@@ -2421,7 +2425,7 @@ static esp_err_t handle_get_hw_json(httpd_req_t *req)
             cJSON_AddNumberToObject(o, "temp_c", (double)((int)(tc * 10.0f + 0.5f)) / 10.0);
         else
             cJSON_AddNullToObject(o, "temp_c");
-        wifi_ap_record_t ap;
+        wifi_ap_record_t ap = {0};
         if (s_connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
             cJSON_AddNumberToObject(o, "rssi", ap.rssi);
         else
@@ -2434,6 +2438,7 @@ static esp_err_t handle_get_hw_json(httpd_req_t *req)
             cJSON_AddNumberToObject(w, "ch", ch);  cJSON_AddNumberToObject(w, "ch2", sc2);
             cJSON_AddNumberToObject(w, "bw", bw);  cJSON_AddNumberToObject(w, "ps", ps);
             cJSON_AddNumberToObject(w, "tx_dbm", p / 4.0);
+            if (s_connected) cJSON_AddBoolToObject(w, "n11", ap.phy_11n);
         }
         cJSON *tasks = cJSON_AddArrayToObject(o, "tasks");
         const char *name;
@@ -2654,7 +2659,7 @@ static void start_scan(void)
 }
 
 // 背景掃描做完（task_network）：記住的網路裡挑訊號最強、這一輪還沒失敗過的，連過去
-static void wifi_try_connect(const wifi_list_t *wl, int idx, uint8_t ch);
+static void wifi_try_connect(const wifi_list_t *wl, int idx, const wifi_ap_record_t *ap);
 
 static void wifi_scan_done(void)
 {
@@ -2662,34 +2667,43 @@ static void wifi_scan_done(void)
     static wifi_list_t      wl;
     static const char      *seen[WIFI_SCAN_MAX_RECORDS];
     static int8_t           rssi[WIFI_SCAN_MAX_RECORDS];
+    static uint8_t          bssid[WIFI_SCAN_MAX_RECORDS][6];
     uint16_t n = WIFI_SCAN_MAX_RECORDS;
     if (esp_wifi_scan_get_ap_records(&n, rec) != ESP_OK) n = 0;   // 也會釋放掃描結果
     netlog_add(NETLOG_SCAN_DONE, n, 0);
     if (s_connected || !s_sta_enabled_boot) return;
     config_svc_wifi_get(&wl);
-    for (int i = 0; i < n; i++) { seen[i] = (const char *)rec[i].ssid; rssi[i] = rec[i].rssi; }
-    int idx = wifi_list_pick(&wl, seen, rssi, n, s_fail_mask);
-    if (idx < 0 && s_fail_mask) {
-        // 掃到的都試過了：清掉重來，這一輪就連（以前在這裡 return，只有一組網路時每次失敗要多等一整輪 ——
-        // 熱點開了以後是 60 s × 2）
-        s_fail_mask = 0;
-        idx = wifi_list_pick(&wl, seen, rssi, n, 0);
+    for (int i = 0; i < n; i++) {
+        seen[i] = (const char *)rec[i].ssid;
+        rssi[i] = rec[i].rssi;
+        memcpy(bssid[i], rec[i].bssid, 6);
     }
-    if (idx < 0) return;
-    uint8_t ch = 0;
-    for (int i = 0; i < n; i++) if (strcmp(seen[i], wl.e[idx].ssid) == 0) { ch = rec[i].primary; break; }
-    wifi_try_connect(&wl, idx, ch);
+    // 全都試過就清掉重來，這一輪就連（以前在這裡 return，只有一組網路時每次失敗要多等一整輪 ——
+    // 熱點開了以後是 60 s × 2）
+    int idx = 0, r = wifi_list_pick_ap(&wl, seen, bssid, rssi, n, &s_bad_ap, &idx);
+    if (r >= 0) wifi_try_connect(&wl, idx, &rec[r]);
 }
 
-// 連 wl.e[idx]。ch = 掃描看到的頻道（0 = 不知道，交給驅動自己找）
-static void wifi_try_connect(const wifi_list_t *wl, int idx, uint8_t ch)
+// 連 wl.e[idx]。ap = 掃描看到的那一台（NULL = 還沒掃描，交給驅動自己找）
+static void wifi_try_connect(const wifi_list_t *wl, int idx, const wifi_ap_record_t *ap)
 {
     wifi_config_t w = {0};
     strcpy((char *)w.sta.ssid, wl->e[idx].ssid);
     strcpy((char *)w.sta.password, wl->e[idx].pass);
-    w.sta.channel = ch;                  // 剛掃到的頻道，連線時不必再掃一遍
+    uint8_t ch = ap ? ap->primary : 0;
+    memset(s_try_bssid, 0, sizeof s_try_bssid);
+    if (ap) {
+        w.sta.channel   = ch;            // 剛掃到的頻道，連線時不必再掃一遍
+        w.sta.bssid_set = true;          // 指定哪一台：同名的有好幾台時，失敗才換得了
+        memcpy(w.sta.bssid, ap->bssid, 6);
+        memcpy(s_try_bssid, ap->bssid, 6);
+    }
+    // 先用 b/g，連兩次都失敗才換 b/g/n 試兩次，如此輪流（2026-12-25）：有的路由器跟這顆晶片用 11n 會
+    // 連不上（要試四次以上）、連上後大一點的傳輸越傳越慢（112 → 13 KB/s），改 b/g 一次就上、一直有 60–170 KB/s。
+    // 網頁和 OTA 用不到 11n 的速率；留著 11n 是給只收 11n 的路由器
+    bool n11 = (s_tries++ & 2) != 0;
+    esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | (n11 ? WIFI_PROTOCOL_11N : 0));
     esp_wifi_set_config(WIFI_IF_STA, &w);
-    s_try_idx = idx;
     strcpy(s_try_ssid, wl->e[idx].ssid);
     s_connect_start_ms = (uint32_t)(esp_timer_get_time() / 1000);
     s_connecting = true;
@@ -2702,7 +2716,7 @@ static void wifi_try_connect(const wifi_list_t *wl, int idx, uint8_t ch)
     if (e != ESP_OK) {
         ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(e));
         s_connecting = false;
-        s_fail_mask |= 1u << idx;
+        wifi_bad_add(&s_bad_ap, s_try_bssid);
         s_retry_req = true;
     }
 }
@@ -2713,6 +2727,8 @@ void network_svc_wifi_tick(void)
     if (!s_wifi_started) return;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     devices_tick(now);
+    if (s_bad_clear)   { s_bad_clear = false; s_bad_ap.n = 0; }
+    if (s_bad_pending) { s_bad_pending = false; wifi_bad_add(&s_bad_ap, s_bad_bssid); }
     if (s_scan_ready) {
         s_scan_ready = false;
         s_mgr_scanning = false;
@@ -2734,7 +2750,7 @@ void network_svc_wifi_tick(void)
     if (gen != s_wifi_gen_seen) {
         // 清單改了：重新來過；連著的那組被刪掉就斷開
         s_wifi_gen_seen = gen;
-        s_fail_mask = 0;
+        s_bad_ap.n = 0;
         wifi_plan_retry_soon(&s_plan, now - WIFI_PLAN_RETRY_MS);
         if (s_connected && wifi_list_find(&wl, s_sta_ssid) < 0) esp_wifi_disconnect();
     }
@@ -2753,7 +2769,7 @@ void network_svc_wifi_tick(void)
     if (!s_boot_try_done) {
         s_boot_try_done = true;
         if (s_sta_enabled_boot && wifi_list_count(&wl) > 0 && !s_connected && !s_connecting && !s_mgr_scanning)
-            wifi_try_connect(&wl, 0, 0);
+            wifi_try_connect(&wl, 0, NULL);
     }
 
     s_sta_wanted = s_sta_enabled_boot && wifi_list_count(&wl) > 0;
@@ -2804,9 +2820,11 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
             s_sta_ssid[0] = '\0';
             strcpy(s_ip_str, s_ap_mode ? "192.168.4.1" : "");
             if (s_connecting) {
-                // 這組連不上（密碼錯、訊號太弱…）：這一輪先跳過，換下一組
+                // 這一台連不上（密碼錯、訊號太弱…）：這一輪先跳過，換下一台
                 s_connecting = false;
-                if (s_try_idx >= 0) s_fail_mask |= 1u << s_try_idx;
+                static const uint8_t none[6];
+                memcpy(s_bad_bssid, d && memcmp(d->bssid, none, 6) ? d->bssid : s_try_bssid, 6);
+                s_bad_pending = true;
                 s_retry_req = true;
                 s_disc_was_try = true;
                 s_disc_reason = d ? d->reason : 0;
@@ -2822,7 +2840,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         s_connected  = true;
         s_connecting = false;
-        s_fail_mask  = 0;
+        s_bad_clear  = true;
+        s_tries      = 0;
         strcpy(s_sta_ssid, s_try_ssid);
         snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&ev->ip_info.ip));
         {
@@ -2929,6 +2948,7 @@ esp_err_t network_svc_init(void)
 
     wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&wifi_cfg));
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);   // 網路清單自己存在 NVS；驅動那份每次連線都會變，不要一直寫快閃
 
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,    wifi_event_handler, NULL);
     esp_event_handler_register(IP_EVENT,   IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL);

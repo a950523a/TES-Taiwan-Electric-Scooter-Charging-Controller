@@ -72,14 +72,32 @@ void wifi_list_sanitize(wifi_list_t *l)
     *l = out;
 }
 
-int wifi_list_pick(const wifi_list_t *l, const char *const *seen, const int8_t *rssi, int n,
-                   uint32_t skip_mask)
+void wifi_bad_add(wifi_bad_t *x, const uint8_t bssid[6])
 {
-    int best = -1, best_rssi = -128;
-    for (int k = 0; k < n; k++) {
-        int i = wifi_list_find(l, seen[k]);
-        if (i < 0 || (skip_mask & (1u << i))) continue;
-        if (best < 0 || rssi[k] > best_rssi) { best = i; best_rssi = rssi[k]; }
+    static const uint8_t zero[6];
+    if (memcmp(bssid, zero, 6) == 0 || wifi_bad_has(x, bssid)) return;
+    if (x->n == WIFI_BAD_MAX) memmove(x->b[0], x->b[1], sizeof x->b[0] * --x->n);
+    memcpy(x->b[x->n++], bssid, 6);
+}
+
+bool wifi_bad_has(const wifi_bad_t *x, const uint8_t bssid[6])
+{
+    for (int i = 0; i < x->n; i++) if (memcmp(x->b[i], bssid, 6) == 0) return true;
+    return false;
+}
+
+int wifi_list_pick_ap(const wifi_list_t *l, const char *const *seen, const uint8_t (*bssid)[6],
+                      const int8_t *rssi, int n, wifi_bad_t *bad, int *list_idx)
+{
+    for (int round = 0; round < 2; round++) {
+        int best = -1;
+        for (int i = 0; i < n; i++) {
+            int k = seen[i][0] ? wifi_list_find(l, seen[i]) : -1;
+            if (k < 0 || wifi_bad_has(bad, bssid[i])) continue;
+            if (best < 0 || rssi[i] > rssi[best]) { best = i; *list_idx = k; }
+        }
+        if (best >= 0) return best;
+        bad->n = 0;
     }
-    return best;
+    return -1;
 }

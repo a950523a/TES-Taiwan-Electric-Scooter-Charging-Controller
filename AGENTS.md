@@ -1569,7 +1569,31 @@ Renaming or removing a field in any of these breaks installed apps; add fields i
 
 ## Known Technical Debt
 
-### 🟡 Half solved (2026-10-18): internal RAM starvation fixed; sending is still slow
+### 🟢 Slow pages and uploads on WiFi: cause found (2026-12-25) — 802.11n with some routers
+
+Measured on one V1.3 unit in a home with two access points of the same name, both on the same channel. The strong one
+(−50 dBm) is a Wi-Fi 7 router, the weak one (−70 dBm) an older node. 100 KB downloads, repeated:
+
+| | 802.11n | b/g only |
+|---|---|---|
+| strong Wi-Fi 7 router | first download fast, then it collapses: 112 → 55 → 13 KB/s, 144 → 54 → 16 → 5; a 1.4 MB upload took 504 s | 57–177 KB/s, no collapse; upload 26 s |
+| weak older node | 80–170 KB/s, upload 11 s | not measured alone |
+| joining the strong router | 4 to 20 attempts (reasons 2, 4, 201), up to 3 minutes | first attempt, 14 s after reset |
+
+So it is an interoperability problem between this chip's 11n and that router, not signal, transmit power (20 / 13 / 8.5 dBm:
+same), internal RAM or TCP PCBs. The exact 11n feature at fault was not isolated (A-MPDU off was not measured on that router).
+It explains the "fast once, then collapses" pattern in the notes below. Fixes, all in `network_svc.c`:
+- **`wifi_try_connect()` joins with b/g; after two failures in a row it tries b/g/n twice, and so on in turn** (`s_tries`).
+  11n stays as the fallback for routers that refuse b/g. `/hw.json` → `wifi.n11` says which one is in use.
+- **An access point is picked by BSSID** (`wifi_list_pick_ap()`, test `firmware/test/test_wifi_pick.c`): one that failed is skipped for the
+  round and the next one *with the same name* is tried. Before, the driver kept choosing the same bad one.
+- `WIFI_STORAGE_RAM`: the driver no longer writes its own copy of the config to flash on every attempt.
+- 20 MHz, gzip pages and non-overlapping polling came the same day (see the web sections).
+
+**Testing notes:** a freshly uploaded image is confirmed after 30 s (`OTA_CONFIRM_MS`); restarting it earlier rolls back to the
+old firmware, which looks like "my change did nothing".
+
+### 🟢 Earlier notes (2026-10-18): internal RAM starvation fixed
 
 Measured with `/hw.json` (the procedure below) on three units:
 
@@ -1605,9 +1629,9 @@ the old firmware — the TCP flow trickled, nothing crashed. Two things made it 
 **Next time it stalls, read `/hw.json` right away**: `netlog` has `ota` / `ota_stall` with timestamps,
 and the TCP card shows the upload connection's window, retransmits and RTO.
 
-### 🔴 Unresolved (original notes): `/control` throughput collapses after 1–2 loads
+### Original notes (superseded by the 2026-12-25 entry above): `/control` throughput collapses after 1–2 loads
 
-Investigated 2026-09-11, **not fixed, cause not identified**. Reproducible and
+Investigated 2026-09-11, cause not identified at the time. Reproducible and
 characterised, but diagnosis stalled for lack of device-side visibility.
 
 Measured on a verified-clean link (0 % loss, 17 ms RTT to the device; 0 % / 1 ms to the
@@ -1830,7 +1854,7 @@ not: the phone leaves with the owner).
 |---|---|
 | Saved networks | `wifi_list.c` (pure): `wifi_list_t` = 5 × {ssid, pass}, newest first, NVS blob `wifi_nets` (485 B). The first entry is also written to the old `wifi_ssid`/`wifi_pass` keys (and `charger_config_t.wifi_ssid`), so a downgrade still connects; units without the blob migrate those keys on boot |
 | When to scan / open the hotspot | `wifi_plan.c` (pure, host-tested): delays above; with the station up, the hotspot closes after 30 s with no client on it (never kicks a phone off); `hold` = ESP-NOW PSU and a session running → no scanning at all, because a scan hops channels and the PSU link faults after 2 s |
-| ESP-IDF glue | `network_svc.c` "WiFi：記住的網路、自動熱點": `network_svc_wifi_tick()` from `task_network` every 100 ms. Scans are async; `SCAN_DONE` only sets a flag (the event task has 2.3 KB of stack) and the tick reads the results, picks the strongest saved SSID not yet failed this round, connects with the scanned channel. A failed network is skipped until the next round; connect attempts time out after 20 s. `s_scan_lock` makes the background scan and `GET /wifi/scan` take turns |
+| ESP-IDF glue | `network_svc.c` "WiFi：記住的網路、自動熱點": `network_svc_wifi_tick()` from `task_network` every 100 ms. Scans are async; `SCAN_DONE` only sets a flag (the event task has 2.3 KB of stack) and the tick reads the results, picks the strongest access point (by BSSID) with a saved name that has not failed this round, connects to exactly that one, b/g first (see Known Technical Debt). A failed access point is skipped until the next round; connect attempts time out after 20 s. `s_scan_lock` makes the background scan and `GET /wifi/scan` take turns |
 | Hotspot | not opened while a scan or a connect attempt is running (2026-10-20): opening it switches the mode and pins the radio to the current channel, which broke that attempt and cost another round; channel = the current one (no hop for an ESP-NOW PSU); its security is chosen when it starts and **not changed while it runs**, so a phone that just added a network over the open setup hotspot is not dropped |
 | Password | NVS `ap_pass`, 10 characters generated **once**, on the first boot without the key (it survives reboots and OTA; only a full NVS erase makes a new one), from an alphabet without 0/o/1/l/i; the user can set their own in the web UI / app (修改熱點密碼) — a running hotspot keeps the old one until it next opens; OLED menu row `AP pass` / 熱點密碼 under WiFi Info; `GET /config` `ap_pass` (anyone on the LAN can already control the unit); `POST /config` `ap_pass` changes it (8–63 visible ASCII) |
 

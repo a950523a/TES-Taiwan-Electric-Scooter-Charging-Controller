@@ -6,7 +6,7 @@
 //
 // 帶出門的充電樁要能自己連上公司、朋友家的 WiFi，推播與 MQTT 遠端才收得到——
 // 所以不只記一組。清單從 e[0] 開始連續存放（中間沒有空格），最近加入／更新的在最前面；
-// 連哪一組不看順序，看掃描時哪一組訊號最強（wifi_list_pick）。
+// 連哪一組不看順序，看掃描時哪一組訊號最強（wifi_list_pick_ap）。
 
 #define WIFI_LIST_MAX      5
 #define WIFI_SSID_MAX_LEN  32   // 不含 NUL
@@ -36,7 +36,13 @@ wifi_list_err_t wifi_list_remove(wifi_list_t *l, const char *ssid);
 // 載入後整理：截斷字串、把中間的空格往前補（NVS 讀出來的資料不一定乾淨）
 void wifi_list_sanitize(wifi_list_t *l);
 
-// 從掃描結果挑一組：seen[i]／rssi[i] 是掃到的 n 個 SSID。回傳清單索引（訊號最強的那組），
-// skip_mask 的位元 = 這一輪已經連失敗、先跳過的索引。都沒掃到回 -1。
-int  wifi_list_pick(const wifi_list_t *l, const char *const *seen, const int8_t *rssi, int n,
-                    uint32_t skip_mask);
+// 連不上的 AP（BSSID），這一輪先跳過。家裡有好幾台同名的 AP（Mesh、延伸器）時，
+// 要換的是「哪一台」，不是「哪個名字」（2026-12-25：對其中一台連了 19 次都失敗，旁邊那台一次就上）
+#define WIFI_BAD_MAX 8
+typedef struct { uint8_t b[WIFI_BAD_MAX][6]; uint8_t n; } wifi_bad_t;
+void wifi_bad_add(wifi_bad_t *x, const uint8_t bssid[6]);        // 全 0 的不記；滿了丟最舊的
+bool wifi_bad_has(const wifi_bad_t *x, const uint8_t bssid[6]);
+// 掃到的 AP 裡挑一台：名字在清單裡、不在 bad 裡、訊號最強。回傳掃描結果的索引，*list_idx = 清單索引。
+// 全都失敗過就清掉 bad 重來；都沒掃到回 -1
+int  wifi_list_pick_ap(const wifi_list_t *l, const char *const *seen, const uint8_t (*bssid)[6],
+                       const int8_t *rssi, int n, wifi_bad_t *bad, int *list_idx);
