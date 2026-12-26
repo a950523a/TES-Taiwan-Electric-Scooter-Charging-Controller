@@ -81,6 +81,12 @@ static uint8_t rated_power_50w(uint16_t v_01v, uint16_t i_01a)
 
 // ─── 公開 API ─────────────────────────────────────────────────────────────────
 
+// 握手期間先設的小電流：最多 5 A，也不能超過使用者設的上限（設 3 A 時不能從 5 A 開始）
+static float start_current(const tes_sm_inputs_t *in)
+{
+    return (float)(in->max_current_01a < 50u ? in->max_current_01a : 50u) / 10.0f;
+}
+
 void tes_sm_init(tes_sm_t *sm, const tes_sm_config_t *cfg)
 {
     memset(sm, 0, sizeof(*sm));
@@ -217,7 +223,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
             sm->state          = TES_STATE_PARAM_EXCHANGE;
             sm->state_start_ms = in->tick_ms;
             out->set_psu_current    = true;
-            out->psu_current_target = 5.0f;
+            out->psu_current_target = start_current(in);
             break;
         }
 
@@ -236,7 +242,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
                 sm->state          = TES_STATE_PARAM_EXCHANGE;
                 sm->state_start_ms = in->tick_ms;
                 out->set_psu_current    = true;
-                out->psu_current_target = 5.0f;
+                out->psu_current_target = start_current(in);
             }
         }
         break;
@@ -616,8 +622,11 @@ static bool check_battery_compatibility(tes_sm_t *sm, const tes_sm_inputs_t *in)
 }
 
 // 輸出電壓：PSU 回報了有效電壓就用它，否則用自己的 ADC（只量電流的量測節點、PSU 待機時都是 0）
+// 反應慢的電源（藍牙，一秒一筆）改用自己的 ADC：2026-12-26 實車上，開充 1 秒時讀值還是空載的 100.7 V，
+// 超過車輛的 100.0 V 就誤判「電壓達到」而停
 static float output_voltage(const tes_sm_inputs_t *in)
 {
+    if (in->psu_slow_link && in->measured_voltage > 0.0f) return in->measured_voltage;
     return (in->psu_connected && in->psu_voltage > 0.0f) ? in->psu_voltage : in->measured_voltage;
 }
 

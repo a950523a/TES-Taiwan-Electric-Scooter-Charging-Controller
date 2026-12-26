@@ -493,6 +493,9 @@ static void poll_ble(void)
     s_status.slow_link    = ctl;
     s_status.not_ready    = ctl && !(i.ready && i.target_ok && !ccb_output_off(i.d.board_state));   // 輸出關著也不能閉合
     s_status.rssi         = i.rssi;
+    // 測試中或還沒確認的設定值不算；輸出關著也不算
+    s_status.set_v_01v    = ctl && i.ready && i.target_ok && !i.testing && i.d.settings_known && !ccb_output_off(i.d.board_state)
+                            ? (uint16_t)((i.d.set_v_cv + 5u) / 10u) : 0;
     if (i.ready) {
         s_status.voltage    = i.d.v > 0.0f ? i.d.v : 0.0f;
         s_status.current    = i.d.a;

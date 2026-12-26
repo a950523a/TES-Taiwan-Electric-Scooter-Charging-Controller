@@ -25,6 +25,7 @@ typedef struct {
     uint16_t caps;        // PSU_CAP_*
     uint16_t v_max_cv;    // 0.01 V，0 = 節點沒說
     uint16_t i_max_ca;    // 0.01 A，0 = 節點沒說
+    uint16_t set_v_01v;   // 藍牙控制時讀回的設定電壓（0.1 V）；0 = 沒有。Auto Volt 用它，不用 ADC
     uint16_t fw_ver;
 
     // ── 節點身分 INF（2026-10-28；節點在 CAP 後面送，舊節點不送 → info_known 一直是 false；斷線時清除）

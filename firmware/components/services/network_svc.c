@@ -2167,6 +2167,7 @@ static const char *psu_ble_action(const cJSON *in)
     if (config_svc_get()->psu_transport != PSU_TRANSPORT_BLE || !psu_ble_get().running)
         return "psu_transport is not Bluetooth (save and reboot first)";
     if (!strcmp(act, "test_end")) { psu_ble_test_end(); return NULL; }
+    if (!strcmp(act, "reconnect")) { psu_ble_reconnect(); return NULL; }   // 充電中也可以：結果是照斷線保護停止
     if (charger_is_busy()) return "charging — stop first";
 
     if (!strcmp(act, "scan")) { psu_ble_scan(); return NULL; }

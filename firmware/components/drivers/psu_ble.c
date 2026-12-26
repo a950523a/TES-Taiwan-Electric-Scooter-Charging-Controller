@@ -48,7 +48,7 @@ static uint8_t           s_own_addr;
 // 其他任務的要求
 static struct {
     int8_t  power;                          // 0 無、1 開、-1 關
-    bool    select, scan, set, end;
+    bool    select, scan, set, end, drop;
     bool    has_addr, control, testing;
     bool    have;                            // v／a 已經交給 ble_task（值沒變就不用再交一次）
     uint8_t addr[7];
@@ -308,9 +308,10 @@ static void ble_task(void *arg)
         // ── 其他任務的要求 ──
         taskENTER_CRITICAL(&s_mux);
         typeof(s_req) r = s_req;
-        s_req.select = s_req.scan = s_req.set = s_req.end = false;
+        s_req.select = s_req.scan = s_req.set = s_req.end = s_req.drop = false;
         s_req.power = 0;
         taskEXIT_CRITICAL(&s_mux);
+        if (r.drop && s_conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
         if (r.select) {
             has_addr = r.has_addr;
             memcpy(addr, r.addr, 7);
@@ -406,6 +407,13 @@ esp_err_t psu_ble_start(const uint8_t *addr_7, const char *password, bool contro
 void psu_ble_release(void)
 {
     if (!s_running) esp_bt_mem_release(ESP_BT_MODE_BLE);
+}
+
+void psu_ble_reconnect(void)
+{
+    taskENTER_CRITICAL(&s_mux);
+    s_req.drop = true;
+    taskEXIT_CRITICAL(&s_mux);
 }
 
 void psu_ble_select(const uint8_t *addr_7, const char *password)

@@ -52,6 +52,15 @@ int main(void)
     OK(sm.state == TES_STATE_PRE_CHARGE && !out.relay_on && !out.coupler_lock);
     step(200); OK(sm.state == TES_STATE_FAULT && sm.fault_source == FAULT_SRC_PSU_LOST && sm.fault_ctx_b == 0x4000 && !out.relay_on);
 
+    // 握手時先設的電流：最多 5 A，也不超過使用者的上限
+    for (int lim = 20; lim <= 150; lim += 10) {
+        setup(true); in.stop_requested = true; step(5); OK(sm.state != TES_STATE_CHARGING);
+        tes_sm_config_t cfg = {0}; tes_sm_init(&sm, &cfg);
+        in.vehicle_status.status_flags = V500_ST_CONTACTOR_OPEN; in.max_current_01a = (uint16_t)lim; step(30);
+        in.start_requested = true; step(1);
+        OK(out.set_psu_current && out.psu_current_target == (lim < 50 ? (float)lim / 10.0f : 5.0f));
+    }
+
     // 中途才就緒：照常開始
     setup(true); in.psu_not_ready = true; step(300); in.psu_not_ready = false; step(20);
     in.vehicle_status.status_flags &= (uint8_t)~V500_ST_CONTACTOR_OPEN; step(60);
@@ -68,6 +77,13 @@ int main(void)
 
     // 等就緒時按 STOP 要能停
     setup(true); in.psu_not_ready = true; step(100); in.stop_requested = true; step(2); OK(sm.state == TES_STATE_ENDING && !out.relay_on);
+
+    // 開充時藍牙讀值還是空載電壓（高於車輛上限 100.8）、自己的 ADC 已經是電池電壓：不能誤停
+    setup(true); step(20); in.psu_voltage = 101.0f; in.measured_voltage = 98.5f;
+    in.vehicle_status.status_flags &= (uint8_t)~V500_ST_CONTACTOR_OPEN; step(400);
+    OK(sm.state == TES_STATE_CHARGING && out.relay_on);
+    in.psu_voltage = 98.5f; in.measured_voltage = 100.9f; step(2);          // 真的超過：看 ADC，馬上停
+    OK(sm.state == TES_STATE_ENDING && sm.last_stop_reason == STOP_REASON_VOLTAGE);
 
     // 停止：讀值還是 8 A 時多等，降到 1.0 A（控制板停機時的最低電流）就斷
     charging(true); in.stop_requested = true; step(200);

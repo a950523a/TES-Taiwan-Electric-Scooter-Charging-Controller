@@ -875,7 +875,7 @@ OLED status screen:
 - **Timer 模式**：第二行 `54.2V  12.3A`，第三行 `SOC:72%  1h23m/2h00m`（已充時間/目標充電時長）
 - **kWh 模式**：第二行 `54.2V  12.3A`，第三行 `0.85/1.5kWh  1h23m`（已充入/目標＋剩餘時間；沒接 PSU 時 `~0.85/1.5kWh`，≥10 kWh 改一位小數）。SOC 放不下，網頁與 App 有
 
-### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`; login, readings, reconnect and no-load set-points verified on hardware; nothing tested under load)
+### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`; login, readings, reconnect and set-points, charging a vehicle and loss while charging verified on hardware)
 
 `psu_transport` = 2. The charger is a BLE central (NimBLE) to a control board that drives a rectifier module.
 Files: `ccb_link.c` (protocol, login, set/read-back logic; pure C, `test/test_ccb_link.c`), `psu_ble.c` (scan,
@@ -907,7 +907,17 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   Read-only checks passed on hardware (2026-12-26): login, 101 V against 100.6 V on our ADC, 0 A at no load, reconnect in about 9 s after 3 reboots.
   Set and read-back passed with no load (101 → 100 → 90 → 101 V, confirmed ~1.3 s, our ADC follows in 2–3 s). **The board's minimum current is 2 A**: 1 A is written
   as 2 A, so "lowest current" means 2 A and a vehicle request below 2 A cannot be followed.
-  Not tested: current limiting under load, output on/off, loss while charging.
+  **Charging a vehicle passed (2026-12-26, 3 and 10 A):** the real current follows the vehicle's request. The board ramps slowly: about 2 s
+  until it starts to move, then ~1 A/s both ways (0 → 10 A in ~12 s). Stop: current down, relay open after 2–4 s. Loss while charging
+  (forced with `POST /psu/ble {action:"reconnect"}`): relay open in the same tick, `PSU_LOST`, connected again after ~5 s, board at 2 A.
+  - **For this supply `output_voltage()` uses our ADC, not the Bluetooth reading.** The reading was still the no-load voltage 1 s after the start,
+    above the vehicle's limit, and ended the charge as "voltage reached".
+  - **Auto Volt follows the board's own set voltage** (`psu_status_t.set_v_01v`). Writing back what the ADC measured lost 0.3–0.4 V per reboot (101 → 100.7 → 100.3).
+  - Start current = min(5 A, user limit); it used to be 5 A even with a 3 A limit.
+  - **Open: `OC_SLOW_MS` (6 s) is tight.** After a 10 → 5 A step the reading came within the margin after ~5 s. By the measured ramp, a larger step
+    (10 → 3 A) would take ~8 s and stop as over-current. Changing it loosens a protection: ask the author first.
+  - In the first ~2 s of a charge ENDING can open the relay at once although ~2–3 A already flows (the reading still says 0).
+  Not tested: output on/off, more than 10 A, a full charge, a real radio loss (power cut, distance).
   Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
   (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
 - **Crash record:** `crash_rec.c` wraps `esp_panic_handler` and keeps both cores' backtraces, interrupt and I2C0 registers in RTC memory; after
@@ -920,7 +930,6 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   Bluetooth memory back (`esp_bt_mem_release`).
 - **`sdkconfig.defaults` changed: move the old `sdkconfig` away before building**, or Bluetooth stays off and it won't compile.
 - Unknown until tested: whether set commands wear the board's flash, how fast they act, WiFi/BLE coexistence, RAM.
-  Order: readings → web set-point test into a dummy load → low-current charge.
 
 ### OLED: Chinese, animations, screensaver (2026-10-17)
 

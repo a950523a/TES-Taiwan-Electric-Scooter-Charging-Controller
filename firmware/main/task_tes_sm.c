@@ -486,6 +486,13 @@ void task_tes_sm(void *arg)
                                               (uint16_t)(g_adc_output_voltage * 10.0f + 0.5f),
                                               inputs.tick_ms, s_sm.state == TES_STATE_IDLE,
                                               cfg.max_voltage_01v);
+            // 可以設定的藍牙電源：電壓是我們寫進去的，再拿 ADC 量回來當設定值，每次開機都會少
+            // 0.3 V 左右（實測 101 → 100.7 → 100.3）。改跟電源自己的設定值，才會停在同一個數字
+            if (psu.set_v_01v) {
+                uint16_t v = psu.set_v_01v;
+                up = (s_sm.state == TES_STATE_IDLE && v != cfg.max_voltage_01v && v >= AUTO_VOLT_MIN_01V &&
+                      v <= adc_driver_board()->max_volt_01v) ? v : 0;
+            }
             if (up) {
                 config_svc_override_voltage(up);   // 下一個 tick 的 get_copy 就會拿到
             }

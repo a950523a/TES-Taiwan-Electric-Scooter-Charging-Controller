@@ -49,6 +49,7 @@ void      psu_ble_set_current(float a);
 void      psu_ble_test       (float v, float a);   // 手動測試：不管 control，直接設定
 void      psu_ble_test_end   (void);
 void      psu_ble_power      (bool on);            // 開關電源輸出，送一次。關閉前呼叫端要確認控制器不是靠它供電
+void      psu_ble_reconnect  (void);               // 斷開後自動重連；充電中會照斷線保護停止
 void      psu_ble_scan       (void);               // 掃 6 秒
 int       psu_ble_found      (psu_ble_found_t *out, int max);
 psu_ble_info_t psu_ble_get   (void);
