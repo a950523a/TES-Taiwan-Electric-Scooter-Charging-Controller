@@ -105,6 +105,20 @@ int main(void)
     current(3.0f); step(1000); OK(sm.state == TES_STATE_CHARGING);
     in.vehicle_status.charge_current_cmd = 0; current(1.0f); step(1000); OK(sm.state == TES_STATE_CHARGING);
     current(8.0f); step(620); OK(sm.state == TES_STATE_FAULT && sm.fault_source == FAULT_SRC_OVER_CURRENT);
+    // 大幅降電流、電源慢慢跟（每秒一筆、降 0.9 A）：不停
+    charging(true); in.vehicle_status.charge_current_cmd = 150; in.max_current_01a = 150; current(15.0f); step(100);
+    in.vehicle_status.charge_current_cmd = 20; step(250);
+    for (float a = 15.0f; a > 2.0f; a -= 0.9f) { current(a); step(100); OK(sm.state == TES_STATE_CHARGING); }
+    current(2.0f); step(1000); OK(sm.state == TES_STATE_CHARGING);
+    // 降到一半停住：停住後很快就停
+    charging(true); in.vehicle_status.charge_current_cmd = 20; step(200);
+    current(7.0f); step(100); current(6.0f); step(100); current(5.0f); step(220); OK(sm.state == TES_STATE_CHARGING);
+    step(60); OK(sm.state == TES_STATE_FAULT && sm.fault_source == FAULT_SRC_OVER_CURRENT);
+    // 降得太慢：最久 20 秒
+    in.max_current_01a = 150; charging(true); in.max_current_01a = 150; in.vehicle_status.charge_current_cmd = 150; current(15.0f); step(100);
+    in.vehicle_status.charge_current_cmd = 20;
+    { int k = 0; float a = 15.0f; while (sm.state == TES_STATE_CHARGING && k < 30) { current(a); step(100); a -= 0.4f; k++; }
+      OK(sm.state == TES_STATE_FAULT && sm.fault_source == FAULT_SRC_OVER_CURRENT && k >= 20 && k <= 21); }
     // 超過使用者的最大電流也一樣
     charging(true); in.vehicle_status.charge_current_cmd = 300; current(13.0f); step(620); OK(sm.state == TES_STATE_FAULT && sm.fault_source == FAULT_SRC_OVER_CURRENT);
 

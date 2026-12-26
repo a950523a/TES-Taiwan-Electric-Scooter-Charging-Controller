@@ -888,7 +888,7 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   readings only: the state machine sees "no PSU to depend on" (`monitor_only`) but uses the measured current.
   On = `psu_slow_link` + `psu_not_ready`: the relay cannot close until the values are written **and read back**;
   10 s without that → `PSU_LOST` with `ctx_b` 0x4000. ENDING waits ≤ 4 s for the current to fall; over-current is
-  6 s (readings arrive once a second). Set current is capped at 15 A. Tests: `test/test_slow_psu.c`.
+  6 s, longer while the current still falls (readings arrive once a second). Set current is capped at 15 A. Tests: `test/test_slow_psu.c`.
 - **Only two commands are ever written: `A8` (voltage + current) and `A6` (output on/off, by hand only)** (user's decision, 2026-12-26). Never the
   power limit, calibration or any other board setting; the test fails on any other command. **Off is refused unless `ble_own12v` is set**: on today's
   hardware the charger's 12 V comes from this output, so off cuts the charger itself. Output off also counts as `psu_not_ready`. The board's maximum power is read (`FF` float 11) and only used.
@@ -914,8 +914,9 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
     above the vehicle's limit, and ended the charge as "voltage reached".
   - **Auto Volt follows the board's own set voltage** (`psu_status_t.set_v_01v`). Writing back what the ADC measured lost 0.3–0.4 V per reboot (101 → 100.7 → 100.3).
   - Start current = min(5 A, user limit); it used to be 5 A even with a 3 A limit.
-  - **Open: `OC_SLOW_MS` (6 s) is tight.** After a 10 → 5 A step the reading was still 7.03 A (margin: 7.0) at ~5.8 s, when the test script stopped the charge. By the measured ramp, a larger step
-    (10 → 3 A) would take ~8 s and stop as over-current. Changing it loosens a protection: ask the author first.
+  - **Over-current wait (author agreed, 2026-12-26):** a 10 → 5 A step was still at 7.03 A (margin: 7.0) after ~5.8 s. So after `OC_SLOW_MS` (6 s) it keeps
+    waiting while the reading still falls (≥ 0.3 A within 2.5 s), at most `OC_SLOW_MAX_MS` (20 s). A current that does not fall stops at 6 s as before.
+    Host-tested; a large step has not been tried on a vehicle.
   - In the first ~2 s of a charge ENDING can open the relay at once although ~2–3 A already flows (the reading still says 0).
   Not tested: output on/off, more than 10 A, a full charge, a real radio loss (power cut, distance).
   Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots

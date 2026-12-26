@@ -169,6 +169,8 @@ typedef struct {
     uint32_t   no_current_since;
     // 反應慢的電源：實測超過「車端請求與最大電流取小」+ OC_SLOW_MARGIN_01A 開始的時間，0 = 沒超過
     uint32_t   oc_slow_since;
+    uint32_t oc_slow_min_ms;           // 上次又降 0.3 A 的時間
+    uint16_t oc_slow_min;              // 這段期間最低的電流 (0.1 A)
 } tes_sm_t;
 
 // ─── 公開 API ────────────────────────────────────────────────────────────────

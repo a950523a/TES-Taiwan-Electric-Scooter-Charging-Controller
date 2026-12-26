@@ -47,6 +47,11 @@
 #define ENDING_SLOW_WAIT_MS  4000u
 #define OC_SLOW_MARGIN_01A     20u
 #define OC_SLOW_MS           6000u
+// 控制板每秒只降約 1 A，大幅降電流（10 → 3 A）6 秒降不完。電流還在降就繼續等，最久 OC_SLOW_MAX_MS；
+// OC_SLOW_STALL_MS 內沒再降 0.3 A 就算停住（2026-12-26 使用者同意）
+#define OC_SLOW_STALL_MS     2500u
+#define OC_SLOW_MAX_MS      20000u
+#define OC_SLOW_STEP_01A        3u
 
 // ─── 私有函數原型 ──────────────────────────────────────────────────────────────
 
@@ -664,8 +669,15 @@ static bool check_over_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_o
         if (i <= (uint32_t)lim + OC_SLOW_MARGIN_01A) {
             sm->oc_slow_since = 0;
         } else if (sm->oc_slow_since == 0) {
-            sm->oc_slow_since = t ? t : 1u;
-        } else if (t - sm->oc_slow_since >= OC_SLOW_MS) {
+            sm->oc_slow_since  = t ? t : 1u;
+            sm->oc_slow_min    = i;
+            sm->oc_slow_min_ms = t;
+        } else if (i + OC_SLOW_STEP_01A <= sm->oc_slow_min) {
+            sm->oc_slow_min    = i;
+            sm->oc_slow_min_ms = t;
+        }
+        if (sm->oc_slow_since && t - sm->oc_slow_since >= OC_SLOW_MS &&
+            (t - sm->oc_slow_min_ms >= OC_SLOW_STALL_MS || t - sm->oc_slow_since >= OC_SLOW_MAX_MS)) {
             enter_fault(sm, out, t, FAULT_SRC_OVER_CURRENT, i, in->vehicle_status.charge_current_cmd);
             return true;
         }
