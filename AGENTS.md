@@ -914,7 +914,7 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
     above the vehicle's limit, and ended the charge as "voltage reached".
   - **Auto Volt follows the board's own set voltage** (`psu_status_t.set_v_01v`). Writing back what the ADC measured lost 0.3–0.4 V per reboot (101 → 100.7 → 100.3).
   - Start current = min(5 A, user limit); it used to be 5 A even with a 3 A limit.
-  - **Open: `OC_SLOW_MS` (6 s) is tight.** After a 10 → 5 A step the reading came within the margin after ~5 s. By the measured ramp, a larger step
+  - **Open: `OC_SLOW_MS` (6 s) is tight.** After a 10 → 5 A step the reading was still 7.03 A (margin: 7.0) at ~5.8 s, when the test script stopped the charge. By the measured ramp, a larger step
     (10 → 3 A) would take ~8 s and stop as over-current. Changing it loosens a protection: ask the author first.
   - In the first ~2 s of a charge ENDING can open the relay at once although ~2–3 A already flows (the reading still says 0).
   Not tested: output on/off, more than 10 A, a full charge, a real radio loss (power cut, distance).
