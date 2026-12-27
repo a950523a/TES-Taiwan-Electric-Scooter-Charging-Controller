@@ -43,6 +43,8 @@ static float    s_session_end_v         = 0.0f; // output voltage the tick we le
 static uint32_t s_session_start_epoch   = 0;    // 進入 CHARGING 的 Unix 秒；0 = 當時還沒對時
 static uint32_t s_session_start_up_ms   = 0;    // 同一刻的開機毫秒，之後對到時用來回推
 static bool     s_session_psu_seen      = false; // PSU connected at any tick during session
+static bool     s_session_approx        = false; // 有一段的電流來自讀值不準的電源（藍牙控制板）
+#define ENERGY_Q_APPROX 2   // charge_session_t.energy_estimated：0 量到、1 用設定值估、2 量到但只是約略
 // /status 的 isense_suspect。2026-12-08 起一律 false：isense_check（量不到電流就把讀值判成不可信、
 // 退回 ADC-only 繼續充）拿掉了，同一個條件改成 tes_sm.c check_no_current() 停機。欄位留著給舊 App
 volatile bool g_isense_suspect = false;
@@ -574,6 +576,7 @@ void task_tes_sm(void *arg)
             s_session_energy_wh += snap.output_voltage * snap.output_current / 360000.0f;
             s_session_ah        += snap.output_current / 360000.0f;   // A × 10 ms ÷ 3600 s
             if (psu.connected) s_session_psu_seen = true;
+            if (psu.approx)    s_session_approx   = true;
         }
 
         // Trace：數值變動 Log（每 tick 比對，只有真的變了才寫）
@@ -651,6 +654,7 @@ void task_tes_sm(void *arg)
                 s_session_ah        = 0.0f;
                 s_soc_start         = snap.soc;
                 s_session_psu_seen  = false;
+                s_session_approx    = false;
                 time_t now = time(NULL);
                 s_session_start_epoch = (now > 1600000000) ? (uint32_t)now : 0u;
                 s_session_start_up_ms = inputs.tick_ms;
@@ -686,7 +690,7 @@ void task_tes_sm(void *arg)
                     .soc_start        = s_soc_start,
                     .soc_end          = snap.soc,
                     .stop_reason      = reason,
-                    .energy_estimated = s_session_psu_seen ? 0 : 1,
+                    .energy_estimated = !s_session_psu_seen ? 1 : s_session_approx ? ENERGY_Q_APPROX : 0,
                     // 故障診斷一併存進紀錄，讓歷史頁面能直接說明停止原因
                     .fault_source     = snap.fault_source,
                     .fault_ctx_a      = snap.fault_ctx_a,
@@ -701,7 +705,7 @@ void task_tes_sm(void *arg)
                 _Static_assert(sizeof(session_event_t) <= sizeof(sess_evt.payload),
                                "session_event_t exceeds charger_event_t.payload");
                 memcpy(sess_evt.payload, &sev, sizeof sev);
-                battery_log_session_end(s_trace_session);   // 要在 publish 之前：task_log 收到就存
+                battery_log_session_end(s_trace_session, s_session_approx);   // 要在 publish 之前：task_log 收到就存
                 event_bus_publish(&sess_evt);
                 s_session_active = false;
             }

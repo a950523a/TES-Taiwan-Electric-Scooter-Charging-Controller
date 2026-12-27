@@ -412,6 +412,8 @@ static esp_err_t handle_get_status(httpd_req_t *req)
             bool i_reported = psu_st.connected && psu_st.caps_known && (psu_st.caps & PSU_CAP_REPORT_I);
             cJSON_AddBoolToObject(root, "current_measured", i_reported && !g_isense_suspect);
             cJSON_AddBoolToObject(root, "isense_suspect",   g_isense_suspect);
+            // 電流、功率、電量來自讀值不準的電源（藍牙控制板）：畫面標「約略」（2026-12-27）
+            cJSON_AddBoolToObject(root, "psu_approx",       psu_st.approx);
         }
         // 電源節點回報的 AC 輸入與可用功率（PWR）。沒收到就不放，網頁與 App 看欄位在不在
         if (psu_st.connected && psu_st.pwr_known) {
@@ -1332,7 +1334,8 @@ static esp_err_t handle_get_history(httpd_req_t *req)
         cJSON_AddNumberToObject(obj, "start_epoch",      rec[i].start_epoch);
         cJSON_AddNumberToObject(obj, "duration_s",       b->duration_s);
         cJSON_AddNumberToObject(obj, "energy_wh",        (double)b->energy_wh);
-        cJSON_AddBoolToObject  (obj, "energy_estimated", b->energy_estimated);
+        cJSON_AddBoolToObject  (obj, "energy_estimated", b->energy_estimated == 1);
+        cJSON_AddBoolToObject  (obj, "energy_approx",    b->energy_estimated == 2);
         if (rec[i].ah >= 0.0f)   // 2026-10-22 前的紀錄沒有 Ah：不送這個欄位，畫面就只顯示 kWh
             cJSON_AddNumberToObject(obj, "ah",           (double)rec[i].ah);
         cJSON_AddNumberToObject(obj, "stop_voltage_v",   (double)b->stop_voltage_v);
@@ -1386,6 +1389,7 @@ static esp_err_t handle_get_energy(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "est_wh",       (double)m->est_wh);
         cJSON_AddNumberToObject(o, "sessions",     m->sessions);
         cJSON_AddNumberToObject(o, "est_sessions", m->est_sessions);
+        cJSON_AddNumberToObject(o, "approx_sessions", m->approx_sessions);
         cJSON_AddNumberToObject(o, "ah",           (double)m->ah);
         cJSON_AddNumberToObject(o, "ah_sessions",  m->ah_sessions);   // ≠ sessions：這個月的 Ah 不完整
         cJSON_AddItemToArray(arr, o);
@@ -1824,6 +1828,7 @@ static esp_err_t handle_get_battery(httpd_req_t *req)
             cJSON_AddNumberToObject(s, "dv_soc", r->dv_soc);
             cJSON_AddNumberToObject(s, "temp",   r->temp_max);
             cJSON_AddBoolToObject  (s, "meas",   (r->flags & BATT_F_MEASURED) != 0);
+            cJSON_AddBoolToObject  (s, "approx", (r->flags & BATT_F_APPROX) != 0);
             cJSON_AddItemToArray(ss, s);
         }
         cJSON_AddItemToArray(arr, o);

@@ -220,9 +220,9 @@ static void save_session(const session_event_t *ev)
     }
     if (ev->rec.start_epoch) {
         energy_book_add(&s_energy, ev->rec.start_epoch, ev->rec.s.energy_wh, ev->rec.ah,
-                        ev->rec.s.energy_estimated);
+                        ev->rec.s.energy_estimated == 1, ev->rec.s.energy_estimated == 2);
     } else {
-        energy_book_add(&s_energy, 0, 0.0f, -1.0f, false);   // undated++，對到時再扣回來
+        energy_book_add(&s_energy, 0, 0.0f, -1.0f, false, false);   // undated++，對到時再扣回來
         for (int i = 0; i < s_pending_n; i++) {
             if (gone && s_pending[i].session_id == gone) s_pending[i--] = s_pending[--s_pending_n];
         }
@@ -254,7 +254,8 @@ static void backfill_pending(void)
                 r->start_epoch = epoch;
                 battery_log_set_epoch(r->s.session_id, epoch);
                 if (s_energy.undated) s_energy.undated--;
-                energy_book_add(&s_energy, epoch, r->s.energy_wh, r->ah, r->s.energy_estimated);
+                energy_book_add(&s_energy, epoch, r->s.energy_wh, r->ah, r->s.energy_estimated == 1,
+                                r->s.energy_estimated == 2);
                 dated++;
                 break;
             }

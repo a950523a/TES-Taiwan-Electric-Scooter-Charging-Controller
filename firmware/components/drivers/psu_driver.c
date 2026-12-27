@@ -127,6 +127,7 @@ static void link_down(void)
         ESP_LOGW(TAG, "node update: link lost");
     }
     s_status.pwr_known  = false;
+    s_status.approx     = false;
     s_status.pmax_w     = 0;
     s_status.mode       = PSU_MODE_UNKNOWN;
     s_status.flags      = 0;
@@ -491,6 +492,7 @@ static void poll_ble(void)
     s_status.connected    = i.ready;
     s_status.monitor_only = !ctl;
     s_status.slow_link    = ctl;
+    s_status.approx       = i.ready;
     s_status.not_ready    = ctl && !(i.ready && i.target_ok && !ccb_output_off(i.d.board_state));   // 輸出關著也不能閉合
     s_status.rssi         = i.rssi;
     // 測試中或還沒確認的設定值不算；輸出關著也不算
@@ -505,7 +507,7 @@ static void poll_ble(void)
         s_status.caps       = PSU_CAP_REPORT_V | PSU_CAP_REPORT_I | (ctl ? PSU_CAP_SET_V | PSU_CAP_SET_I : 0);
         s_status.fw_ver     = i.d.fw_x100;
         s_status.v_max_cv   = i.d.v_max_cv;
-        // 控制時電流上限 = 控制板上限與 15 A 取小；只看時不知道旋鈕開多少，不限
+        // 控制時電流上限 = 控制板上限與 CCB_CTRL_I_MAX_CA 取小；只看時不知道旋鈕開多少，不限
         s_status.i_max_ca   = !ctl ? 0 : i.d.i_max_ca && i.d.i_max_ca < CCB_CTRL_I_MAX_CA ? i.d.i_max_ca : CCB_CTRL_I_MAX_CA;
         // 控制板只回報 AC 電壓，可用功率由我們算；只看時電流是使用者在控制板上設的，不收
         uint16_t outlet = s_ble_outlet_da;

@@ -99,8 +99,8 @@ int main(void)
     ccb_set_target(&c, 10080, 0); run(&c, &b, 200); OK(b.a == 1.0f);   // 0 A = 下限 1 A，控制器要取電
     run(&c, &b, 1000); OK(ccb_target_ok(&c));
 
-    // 上限：15 A、控制板電壓上限；低於下限拒絕
-    ccb_set_target(&c, 12000, 6000); run(&c, &b, 4000); OK(b.a == 15.0f && b.v == 101.0f);
+    // 上限：控制板的電流（50 A，比我們的 53 A 低）與電壓上限；低於下限拒絕
+    ccb_set_target(&c, 12000, 6000); run(&c, &b, 4000); OK(b.a == 50.0f && b.v == 101.0f);
     int w = b.n_a8; ccb_set_target(&c, 5880, 500); run(&c, &b, 3000);
     OK(b.n_a8 == w && !ccb_target_ok(&c) && c.err == CCB_ERR_RANGE && !c.drop);
     ccb_set_target(&c, 10000, 500); run(&c, &b, 1500); OK(ccb_target_ok(&c) && c.err == CCB_ERR_NONE);

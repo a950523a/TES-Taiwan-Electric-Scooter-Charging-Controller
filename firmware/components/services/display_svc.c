@@ -861,6 +861,7 @@ static void render_fault(const tes_snapshot_t *snap, uint32_t now)
 // 充電完成畫面的狀態（說明見下方「充電完成畫面」）
 static uint8_t  s_done_soc;
 static uint32_t s_done_el;
+static bool     s_done_approx;
 static float    s_done_wh;
 static bool     s_done_dismissed;   // 按過鍵或顯示滿 DONE_SHOW_MS：回到一般待機畫面
 static bool     s_done_showing;     // 目前畫面是完成畫面（SETTING 短按改成「返回」）
@@ -903,6 +904,7 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     uint32_t f = anim_frame(now);
     bool charging = snap->state == TES_STATE_CHARGING;
     bool arrows   = charging && anim_on(OLED_ANIM_ARROWS);
+    bool approx   = psu_driver_get_status().approx;   // 藍牙控制板的讀值只是約略：數字前加 ~
 
     header(state_name(snap->state), state_name(snap->state));
     draw_wifi(now);
@@ -922,16 +924,16 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     } else if (cfg->stop_mode == STOP_MODE_ENERGY) {
         // kWh 模式：行 3 = 已充入/目標 kWh。SOC 放不下，網頁與 App 看得到。
         // 沒接 PSU 時電量是用最大電流設定值估的，前面加 ~（可能提早停）
-        snprintf(buf, sizeof(buf), "%.1fV  %.1fA", snap->output_voltage, snap->output_current);
+        snprintf(buf, sizeof(buf), "%.1fV %s%.1fA", snap->output_voltage, approx ? "~" : " ", snap->output_current);
         display_driver_draw_str(0, 28, buf);
         float kwh = snap->energy_wh / 1000.0f;
         snprintf(buf, sizeof(buf), kwh < 10.0f ? "%s%.2f/%u.%ukWh" : "%s%.1f/%u.%ukWh",
-                 snap->psu_connected ? "" : "~", kwh,
+                 snap->psu_connected && !approx ? "" : "~", kwh,
                  cfg->stop_energy_wh / 1000, (cfg->stop_energy_wh % 1000) / 100);
         display_driver_draw_str(0, y3, buf);
     } else if (cfg->stop_mode == STOP_MODE_TIMER) {
         // Timer 模式：行 3 = SOC + 已充/目標時間
-        snprintf(buf, sizeof(buf), "%.1fV  %.1fA", snap->output_voltage, snap->output_current);
+        snprintf(buf, sizeof(buf), "%.1fV %s%.1fA", snap->output_voltage, approx ? "~" : " ", snap->output_current);
         display_driver_draw_str(0, 28, buf);
         snprintf(buf, sizeof(buf), "SOC:%d%%", snap->soc);
         display_driver_draw_str(0, y3, buf);
@@ -940,7 +942,7 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
         display_driver_draw_str(60, y3, buf);
     } else {
         // SOC 模式：行 3 = SOC 現在/目標 + 剩餘時間
-        snprintf(buf, sizeof(buf), "%.1fV  %.1fA", snap->output_voltage, snap->output_current);
+        snprintf(buf, sizeof(buf), "%.1fV %s%.1fA", snap->output_voltage, approx ? "~" : " ", snap->output_current);
         display_driver_draw_str(0, 28, buf);
         snprintf(buf, sizeof(buf), "SOC:%d/%d%%", snap->soc, (int)snap->target_soc);
         display_driver_draw_str(0, y3, buf);
@@ -1041,7 +1043,8 @@ static void render_done(uint32_t now)
     display_driver_draw_str(46, 30, buf);
     display_driver_font_small();
     uint32_t m = (s_done_el + 30) / 60;
-    snprintf(buf, sizeof(buf), "%luh%02lum %.2fkWh", (unsigned long)(m / 60), (unsigned long)(m % 60),
+    snprintf(buf, sizeof(buf), "%luh%02lum %s%.2fkWh", (unsigned long)(m / 60), (unsigned long)(m % 60),
+             s_done_approx ? "~" : "",
              s_done_wh / 1000.0f);
     display_driver_draw_str(46, 42, buf);
     if (lang_zh()) {
@@ -1537,6 +1540,7 @@ void display_svc_tick(void)
     if (snap.state == TES_STATE_CHARGING) {
         s_done_el  = snap.elapsed_seconds;
         if (snap.energy_wh > 0.0f) s_done_wh = snap.energy_wh;
+        s_done_approx = psu_driver_get_status().approx;
         s_done_dismissed = false;
     }
     bool done = done_active(&snap);

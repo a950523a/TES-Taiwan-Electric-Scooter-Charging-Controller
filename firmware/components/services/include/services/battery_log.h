@@ -17,6 +17,7 @@
 #define BATT_WARN_R     0x01   // 內阻比最早的紀錄明顯變大
 #define BATT_WARN_DV    0x02   // 單體壓差明顯變大
 #define BATT_F_MEASURED 0x01   // 電流是量到的；沒有 = 用設定值估的
+#define BATT_F_APPROX   0x02   // 量到的電流只是約略（藍牙控制板）
 
 typedef struct {
     uint32_t session_id;
@@ -84,7 +85,7 @@ bool batt_book_valid(const batt_book_t *b);
 void battery_log_init(void);
 void battery_log_session_start(void);                                       // task_tes_sm
 void battery_log_tick(uint32_t now_ms, bool charging, uint8_t soc, float volt, float amp, float ah, bool measured);
-void battery_log_session_end(uint32_t session_id);                          // task_tes_sm：結束，等存檔
+void battery_log_session_end(uint32_t session_id, bool approx);                       // task_tes_sm：結束，等存檔
 void battery_log_save(uint32_t start_epoch);                                // task_log：寫 NVS
 void battery_log_set_epoch(uint32_t session_id, uint32_t start_epoch);      // task_log：補開始時間
 void battery_log_get(batt_book_t *out, char cur_id[BATT_ID_LEN]);           // cur_id：這輪連著的電池，沒有 = ""
