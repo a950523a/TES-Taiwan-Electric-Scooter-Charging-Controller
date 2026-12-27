@@ -14,7 +14,7 @@ static slow_retry_t r; static slow_retry_in_t i;
 static int run(tes_state_t st, int ticks)      // 回傳送了幾次 START
 {
     int s = 0; i.state = st;
-    while (ticks-- > 0) { i.tick_ms += 10; s += slow_retry_tick(&r, &i); }
+    while (ticks-- > 0 && !s) { i.tick_ms += 10; s += slow_retry_tick(&r, &i); }     // 送出就停：之後該換狀態了
     return s;
 }
 static void fresh(void)
@@ -38,16 +38,20 @@ static void with_sm(void)
     memset(&in, 0, sizeof in); memset(&r, 0, sizeof r); tes_sm_init(&sm, &cfg);
     in.max_voltage_01v = 1010; in.target_soc = 100; in.measured_voltage = 90; in.psu_voltage = 90;
     in.psu_connected = in.psu_commandable = in.current_measured = in.psu_slow_link = true;
-    float cur = 0, target = 0; int over = 0, sessions = 0, aborts = 0; tes_state_t prev = TES_STATE_IDLE; int soc = 7000, since = 0;
+    float cur = 0, target = 0; int over = 0, sessions = 0, aborts = 0; tes_state_t prev = TES_STATE_IDLE; int soc = 7000, since = 0; bool active = false, retry = false; int records = 0, pauses = 0;
     for (int t = 1; t < 400000 && soc < 10000; t++) {
         in.tick_ms = (uint32_t)t * 10u; in.cp_sample_seq = (uint32_t)t / 10u;
-        in.max_current_01a = 520; in.start_requested = t == 50;
+        in.max_current_01a = 520; in.start_requested = t == 50 || retry;
+        if (r.cap_01a && r.cap_01a < in.max_current_01a) in.max_current_01a = r.cap_01a;
+        tes_sm_tick(&sm, &in, &out);
         slow_retry_in_t ri = { .tick_ms = in.tick_ms, .state = sm.state, .stop_reason = sm.last_stop_reason,
             .fault_source = sm.fault_source, .vehicle_fault = in.vehicle_status.fault_flags,
             .req_01a = in.vehicle_status.charge_current_cmd, .current_a = cur, .slow_supply = true, .supply_ready = true };
-        if (slow_retry_tick(&r, &ri)) in.start_requested = true;
-        if (r.cap_01a && r.cap_01a < in.max_current_01a) in.max_current_01a = r.cap_01a;
-        tes_sm_tick(&sm, &in, &out);
+        bool was = r.pending; retry = slow_retry_tick(&r, &ri);
+        // 紀錄：整段算一筆，停充點另外記
+        if (r.pending && !was) pauses++;
+        if (sm.state == TES_STATE_CHARGING) active = true;
+        if (active && !slow_retry_session_open(&r, sm.state)) { active = false; records++; }
         // 車子
         in.cp_voltage = out.vp_relay ? 9.0f : 0.0f;
         since = sm.state == TES_STATE_IDLE ? 0 : since + 1;
@@ -69,7 +73,7 @@ static void with_sm(void)
         if (!out.relay_on) cur = 0; else if (cur > target) cur -= 0.015f; else if (cur < target) cur += 0.02f;
         in.measured_current = in.psu_current = cur;
     }
-    OK(soc >= 9999); OK(aborts == 2 && sessions == 3); OK(sm.fault_source == 0 || sm.state != TES_STATE_FAULT);
+    OK(soc >= 9999); OK(aborts == 2 && sessions == 3 && pauses == 2 && records + active == 1); OK(sm.fault_source == 0 || sm.state != TES_STATE_FAULT);
 }
 
 int main(void)
@@ -80,8 +84,11 @@ int main(void)
     OK(run(TES_STATE_IDLE, 990) == 0 && slow_retry_wait_s(&r, i.tick_ms) == 1);
     OK(run(TES_STATE_IDLE, 20) == 1 && r.cap_01a == 330 && slow_retry_wait_s(&r, i.tick_ms) == 0);
     // 續充中正常結束 → 清掉，下一次充電不受限
-    run(TES_STATE_PRE_CHARGE, 50); OK(r.cap_01a == 330); i.req_01a = 330; i.current_a = 33; run(TES_STATE_CHARGING, 500); OK(r.cap_01a == 330);
+    OK(slow_retry_session_open(&r, TES_STATE_IDLE)); run(TES_STATE_PRE_CHARGE, 50); OK(r.cap_01a == 330); i.req_01a = 330; i.current_a = 33; run(TES_STATE_CHARGING, 500); OK(r.cap_01a == 330);
     i.stop_reason = STOP_REASON_NORMAL; run(TES_STATE_ENDING, 100); run(TES_STATE_FINALIZE, 1); OK(run(TES_STATE_IDLE, 3000) == 0 && r.cap_01a == 0 && r.count == 0);
+    // START 沒被接受（狀態機留在待機）→ 放棄，上限不留到下一次
+    fresh(); charge_abort(330, 51, 0x09); OK(slow_retry_session_open(&r, TES_STATE_IDLE) && run(TES_STATE_IDLE, 1100) == 1);
+    OK(run(TES_STATE_IDLE, 1) == 0 && !r.cap_01a && !slow_retry_session_open(&r, TES_STATE_IDLE) && run(TES_STATE_IDLE, 3000) == 0);
     // 握手失敗 → 不再試
     fresh(); charge_abort(330, 51, 0x09); OK(run(TES_STATE_IDLE, 1100) == 1); run(TES_STATE_PARAM_EXCHANGE, 1500);
     i.fault_source = FAULT_SRC_VEHICLE_TIMEOUT; run(TES_STATE_FAULT, 500); OK(run(TES_STATE_IDLE, 5000) == 0 && r.cap_01a == 0);

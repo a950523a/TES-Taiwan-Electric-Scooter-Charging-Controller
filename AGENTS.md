@@ -928,7 +928,7 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
     Recorded as stop reason 4 (BMS). Steps of up to 13 A were accepted the same day. Drop points differ per vehicle, battery and temperature, so they are not predicted.
     **Automatic resume (author, 2026-12-27, `tes_sm/slow_retry.c`):** slow supply only; the vehicle ended the charge (permit withdrawn or 0x500 fault, bits 0/3 only) while the output was
     ≥ 3 A above its last request → 10 s after IDLE a normal START with that request as the limit. Lower limit each time, at most 5, not below 3 A; STOP during the wait cancels,
-    START resumes at once. Energy/timer stop targets keep counting across resumes. Each part is its own history entry. `/status`: `resume_cap`, `resume_count`, `resume_wait_s`.
+    START resumes at once. Energy/timer stop targets keep counting across resumes. **The whole run is one history entry** (author, 2026-12-27): same `session_id`, curve, log and battery record; see "Pauses" under Charge Session History. `/status`: `resume_cap`, `resume_count`, `resume_wait_s`.
   - **Known: a stop at high current makes the vehicle open its contactor under load.** Stopped by hand at 53 A: the vehicle withdrew its request after 0.3 s and the output
     voltage jumped (battery gone) after ~0.7 s, while the board only starts to lower the current after ~2 s. Our relay opened at 4 s with no current left.
     Lowering Max Current in steps before the stop avoids it; doing that in the firmware is not decided.
@@ -1203,7 +1203,7 @@ Config namespace `"tes_cfg"`. See `config_svc.c` for the full list; keys explici
 | `dev_name` | str[24] | "" | 裝置顯示名稱；空 = 顯示 `TES Charger <id>`。不影響主機名 |
 | `sess_seq` | uint32 | 0 | (namespace `tes_hist`) 充電 session 流水號，供 trace_svc 使用 |
 
-Charge history: namespace `"tes_hist"`, blob key `"log"` (**644 bytes**, 20 × `charge_record_t` circular buffer; the 564- and 484-byte older formats are migrated on boot). Same namespace: `"energy"` (868-byte monthly totals, `energy_book_t`; the 580-byte one without Ah is migrated), `"eff"` (u32, PSU efficiency % for the cost estimate, default 90) and `"price"` (u32, NT$/kWh × 100, 0 = no cost estimate). See Charge Session History.
+Charge history: namespace `"tes_hist"`, blob key `"log"` (**644 bytes**, 20 × `charge_record_t` circular buffer; the 564- and 484-byte older formats are migrated on boot). Same namespace: `"pauses"` (4 + 16 × n bytes, see Pauses), `"energy"` (868-byte monthly totals, `energy_book_t`; the 580-byte one without Ah is migrated), `"eff"` (u32, PSU efficiency % for the cost estimate, default 90) and `"price"` (u32, NT$/kWh × 100, 0 = no cost estimate). See Charge Session History.
 
 ---
 
@@ -1433,6 +1433,13 @@ the 564-byte dated format (`session_log_v2_t`, Ah −1) and the 484-byte `charge
 (`session_log_v1_t`, start time 0, Ah −1) are converted so an OTA keeps the history; the 580-byte
 month book (`energy_book_v1_t`) likewise (Ah 0, `ah_sessions` 0). Anything else unrecognised starts
 fresh. Next time the record changes, add another branch there rather than discarding.
+
+**Pauses (`pause_log.c`, pure, host-tested, 2026-12-27).** An automatic resume does not end the session: `task_tes_sm` closes the record only when
+`slow_retry_session_open()` is false, so energy, Ah, charging seconds (pauses excluded), SOC start, trace and battery record run on. Each pause is kept as a 16-byte
+`charge_pause_t` (seconds since the start, seconds until resumed or 0, SOC, requested and actual current, 0x500 fault bits) in NVS `tes_hist`/`pauses` (max 40, oldest dropped,
+only the used length is written), handed over with `log_svc_set_pauses()` because the event payload is full. `/history` adds `pauses: [{t,gap,soc,req,cur,fault}]` only when there are any.
+Web and app list them under the row and shade them in the curve; the log has `PAUSE #n` / `RESUME #n`. `EVT_TES_STATE_CHANGED` `payload[2]` = 1 marks a pause: `notify_svc` sends nothing
+for it. If the wait is cancelled or given up, the record closes on that tick and one more state event goes out (FAULT if it had ended with a fault). STOP during the wait records "stopped by user".
 
 `GET /history` returns newest-first JSON array (max 20 entries), each with a
 `session_id` linking to the trace buffers below, plus `fault_source` / `fault_ctx_a` and
@@ -2209,7 +2216,7 @@ shows 離線 without affecting the others.
 | POST | `/stop` | Sends `EVT_BUTTON_STOP` to `g_btn_event_queue` |
 | POST | `/ota` | Pull firmware from URL (default: GitHub Releases latest) |
 | POST | `/ota/upload` | Upload binary (`application/octet-stream`); progress via `/status` |
-| GET | `/history` | Last 20 charge sessions (newest-first), incl. `start_epoch`, `session_id`, `fault_source`, `fault_ctx_a`, `ah` (absent on records from before 2026-10-22) |
+| GET | `/history` | Last 20 charge sessions (newest-first), incl. `start_epoch`, `session_id`, `fault_source`, `fault_ctx_a`, `ah` (absent on records from before 2026-10-22), `pauses` (only when the charge was resumed automatically) |
 | GET | `/energy` | Monthly energy `{"months":[{"ym","wh","est_wh","sessions","est_sessions","ah","ah_sessions"}],"undated","psu_eff","kwh_price"}`, oldest first, ≤ 36 months |
 | GET | `/battery` | Battery records `{"cur","batteries":[{"id","rated_ah","warn","sessions":[{"start_epoch","soc0","soc1","ah","cap_ah"?,"r_mohm"?,"dv_mv","dv_soc","temp","meas"}]}]}`, sessions oldest first; `warn` 1 = resistance, 2 = spread |
 | POST | `/battery` | `{"id","rated_ah"}` — rated capacity 1–500, 0 = clear |
@@ -2392,6 +2399,7 @@ firmware/
 |   |   +-- hwtest_svc.c/.h     bench test mode: request + lease (conditions live in task_tes_sm.c)
 |   |   +-- notify_svc.c/.h     push notification service (v3.1.0)
 |   |   +-- log_svc.c/.h        charge session history (v3.1.0)
+|   |   +-- pause_log.c/.h      where and why an automatically resumed charge paused
 |   |   +-- mqtt_svc.c/.h       MQTT remote monitoring (v3.2.0)
 |   |   +-- scheduler_svc.c/.h  scheduled charging (v3.4.0)
 |   |   +-- ota_svc.c/.h        OTA, online and upload, one shared state (2026-10-27)

@@ -41,10 +41,18 @@ static bool     s_session_active        = false;
 static float    s_session_energy_wh     = 0.0f;
 static float    s_session_ah            = 0.0f;   // 本次充入 Ah（2026-10-22），同 energy_wh 的算法
 static uint8_t  s_soc_start             = 0;
-static uint32_t s_session_end_sec       = 0;
+static uint32_t s_session_end_sec       = 0;    // 已經結束的各段加起來的充電秒數
 static float    s_session_end_v         = 0.0f; // output voltage the tick we left CHARGING
 static uint32_t s_session_start_epoch   = 0;    // 進入 CHARGING 的 Unix 秒；0 = 當時還沒對時
 static uint32_t s_session_start_up_ms   = 0;    // 同一刻的開機毫秒，之後對到時用來回推
+// 自動續充（slow_retry.h）：整段算一次充電，停充點記在 s_pause
+static slow_retry_t   s_retry;
+static charge_pause_t s_pause[PAUSE_MAX];
+_Static_assert(PAUSE_MAX == SLOW_RETRY_MAX, "one pause per resume");
+static uint8_t        s_pause_n;
+static uint32_t       s_pause_ms;               // 最近一次停充的時間
+static uint8_t        s_last_soc;               // 等續充時車端資料已清掉，紀錄與曲線用最後看到的
+static struct { bool set; uint8_t reason, fault_source; uint16_t fault_ctx_a; } s_end;   // 這一段怎麼結束的
 static bool     s_session_psu_seen      = false; // PSU connected at any tick during session
 static bool     s_session_approx        = false; // 有一段的電流來自讀值不準的電源（藍牙控制板）
 #define ENERGY_Q_APPROX 2   // charge_session_t.energy_estimated：0 量到、1 用設定值估、2 量到但只是約略
@@ -232,7 +240,7 @@ static void trace_sample_now(const tes_snapshot_t *snap, const tes_sm_inputs_t *
         .voltage_01v     = (uint16_t)(snap->output_voltage * 10.0f + 0.5f),
         .current_01a     = (uint16_t)(snap->output_current * 10.0f + 0.5f),
         .req_current_01a = in->vehicle_status.charge_current_cmd,
-        .soc             = snap->soc,
+        .soc             = snap->soc ? snap->soc : s_last_soc,
         .state           = (uint8_t)snap->state,
     };
     trace_svc_add_sample(&s);
@@ -471,39 +479,15 @@ void task_tes_sm(void *arg)
         inputs.stop_energy_wh     = cfg.stop_energy_wh;
         inputs.session_energy_wh  = s_session_active ? s_session_energy_wh : 0.0f;
         inputs.auto_start_enabled = cfg.auto_start;
-        // 藍牙電源降太慢被車子中止 → 用車子中止前要求的電流自動續充（slow_retry.h）
-        {
-            static slow_retry_t s_retry;
-            static float        s_base_wh;     // 前幾段已充的量與時間：依電量／時間停止時接著算，不重新起算
-            static uint32_t     s_base_s;
-            slow_retry_in_t ri = {
-                .tick_ms = inputs.tick_ms, .state = s_sm.state,
-                .stop_reason = s_sm.last_stop_reason, .fault_source = s_sm.fault_source,
-                .vehicle_fault = inputs.vehicle_status.fault_flags,
-                .req_01a = inputs.vehicle_status.charge_current_cmd, .current_a = psu.current,
-                .slow_supply = psu.slow_link && i_commandable && i_valid,
-                .supply_ready = inputs.psu_connected && !psu.not_ready,
-                .user_start = inputs.start_requested,
-                .cancel = inputs.stop_requested || inputs.emergency_requested || ota_svc_busy(),
-            };
-            if (slow_retry_tick(&s_retry, &ri)) {
-                s_base_wh += s_session_energy_wh;
-                s_base_s  += s_session_end_sec;
-                inputs.start_requested = true;
-                ESP_LOGW(TAG, "resume #%u at %u.%u A: supply could not follow the vehicle",
-                         s_retry.count, s_retry.cap_01a / 10u, s_retry.cap_01a % 10u);
-            }
-            if (s_retry.count == 0) { s_base_wh = 0.0f; s_base_s = 0; }
+        // 自動續充的上限與「依時間停止」：前幾段已經充的時間要算進去（電量本來就是整段累計）
+        if (s_retry.cap_01a && s_retry.cap_01a < inputs.max_current_01a) {
             // 上限壓低不能讓自動開始從「超過 15 A 停用」變成啟用
-            if (s_retry.cap_01a && s_retry.cap_01a < inputs.max_current_01a) {
-                if (inputs.max_current_01a > 150u) inputs.auto_start_enabled = false;
-                inputs.max_current_01a = s_retry.cap_01a;
-            }
-            inputs.session_energy_wh += s_base_wh;
-            uint32_t base_min = s_base_s / 60u;
+            if (inputs.max_current_01a > 150u) inputs.auto_start_enabled = false;
+            inputs.max_current_01a = s_retry.cap_01a;
+        }
+        if (s_session_active) {
+            uint32_t base_min = s_session_end_sec / 60u;
             inputs.charge_timer_min = base_min < inputs.charge_timer_min ? (uint16_t)(inputs.charge_timer_min - base_min) : 0;
-            atomic_store(&g_slow_retry, (uint32_t)s_retry.cap_01a | (uint32_t)s_retry.count << 16 |
-                                        (uint32_t)slow_retry_wait_s(&s_retry, inputs.tick_ms) << 24);
         }
         // 韌體更新中（線上或上傳，2026-10-27）不開始充電：更新一完成就重開機，會把剛開始的充電硬切掉。
         // 按鍵、網頁、App、MQTT、排程都是 start_requested，自動開始看 auto_start_enabled，一起擋
@@ -514,6 +498,26 @@ void task_tes_sm(void *arg)
         }
 
         tes_sm_tick(&s_sm, &inputs, &outputs);
+
+        // 藍牙電源降太慢被車子中止 → 用車子中止前要求的電流自動續充（slow_retry.h）
+        slow_retry_in_t ri = {
+            .tick_ms = inputs.tick_ms, .state = s_sm.state,
+            .stop_reason = s_sm.last_stop_reason, .fault_source = s_sm.fault_source,
+            .vehicle_fault = inputs.vehicle_status.fault_flags,
+            .req_01a = inputs.vehicle_status.charge_current_cmd, .current_a = psu.current,
+            .slow_supply = psu.slow_link && i_commandable && i_valid,
+            .supply_ready = inputs.psu_connected && !psu.not_ready,
+            .user_start = inputs.start_requested,
+            .cancel = inputs.stop_requested || inputs.emergency_requested || ota_svc_busy(),
+        };
+        bool was_pending = s_retry.pending;
+        bool resume_now  = slow_retry_tick(&s_retry, &ri);
+        bool user_cancel = was_pending && !s_retry.pending && !resume_now && inputs.stop_requested;
+        if (resume_now)
+            ESP_LOGW(TAG, "resume #%u at %u.%u A: supply could not follow the vehicle",
+                     s_retry.count, s_retry.cap_01a / 10u, s_retry.cap_01a % 10u);
+        atomic_store(&g_slow_retry, (uint32_t)s_retry.cap_01a | (uint32_t)s_retry.count << 16 |
+                                    (uint32_t)slow_retry_wait_s(&s_retry, inputs.tick_ms) << 24);
         bench_test_override(&inputs, &outputs);
         execute_outputs(&outputs);
 
@@ -546,12 +550,15 @@ void task_tes_sm(void *arg)
         if (outputs.tx_charger_params)  s_last_509       = outputs.params_509;
         if (outputs.tx_emergency)       s_last_5f8       = outputs.emergency_5f8;
 
-        inputs.start_requested       = false;
+        inputs.start_requested       = resume_now;   // 續充：下一拍走一般的 START
         inputs.stop_requested        = false;
         inputs.fault_clear_requested = false;
         inputs.vehicle_emergency     = false; // 每 tick 重置：只反映本 tick 收到的 0x5F0 幀
 
         tes_snapshot_t snap = tes_sm_get_snapshot(&s_sm);
+        const uint32_t seg_s = snap.elapsed_seconds;     // 這一段的秒數
+        if (s_session_active && snap.state == TES_STATE_CHARGING) snap.elapsed_seconds += s_session_end_sec;
+        if (snap.soc) s_last_soc = snap.soc;
         snap.energy_wh     = s_session_active ? s_session_energy_wh : 0.0f;
         g_session_ah       = s_session_active ? s_session_ah : 0.0f;
         snap.psu_connected = psu.connected;
@@ -635,7 +642,8 @@ void task_tes_sm(void *arg)
         }
 
         static tes_state_t s_last_state = TES_STATE_IDLE;
-        if (snap.state != s_last_state) {
+        const bool state_changed = snap.state != s_last_state;
+        if (state_changed) {
             tes_state_t prev  = s_last_state;
             tes_state_t curr  = snap.state;
             // 順序必須與 tes_state_t 完全一致（tes_types.h）：
@@ -666,9 +674,14 @@ void task_tes_sm(void *arg)
             if (curr == TES_STATE_PARAM_EXCHANGE && prev == TES_STATE_IDLE) {
                 memset(&inputs.vehicle_status, 0, sizeof(inputs.vehicle_status));
                 memset(&inputs.vehicle_params, 0, sizeof(inputs.vehicle_params));
+                s_veh_rx_seen = false;   // CAN 看門狗從這一輪的第一幀起算
+                s_end.set     = false;
+            }
+            // 自動續充接著用同一個 session：曲線、Log、電池紀錄都不重新起算
+            if (curr == TES_STATE_PARAM_EXCHANGE && prev == TES_STATE_IDLE && !s_session_active) {
                 vehicle_ext_session_start();
                 battery_log_session_start();
-                s_veh_rx_seen = false;   // CAN 看門狗從這一輪的第一幀起算
+                s_last_soc = 0;
 
                 // Trace session 從 PARAM_EXCHANGE 起算（不是 CHARGING）——
                 // 握手階段正是故障最常發生的地方，Log 必須涵蓋它。
@@ -689,75 +702,112 @@ void task_tes_sm(void *arg)
                 s_session_active    = true;
                 s_session_energy_wh = 0.0f;
                 s_session_ah        = 0.0f;
+                s_session_end_sec   = 0;
+                s_pause_n           = 0;
                 s_soc_start         = snap.soc;
                 s_session_psu_seen  = false;
                 s_session_approx    = false;
                 time_t now = time(NULL);
                 s_session_start_epoch = (now > 1600000000) ? (uint32_t)now : 0u;
                 s_session_start_up_ms = inputs.tick_ms;
+            } else if (curr == TES_STATE_CHARGING && s_pause_n && s_pause[s_pause_n - 1].gap_s == 0) {
+                uint32_t gap = (inputs.tick_ms - s_pause_ms + 500u) / 1000u;
+                s_pause[s_pause_n - 1].gap_s = gap > 0xFFFFu ? 0xFFFFu : gap ? (uint16_t)gap : 1u;
+                trace_svc_logf(s_trace_session, "RESUME #%u after %lu s, limit %.1fA", (unsigned)s_pause_n,
+                               (unsigned long)gap, s_retry.cap_01a / 10.0f);
             }
             // Capture duration + output voltage the tick we leave CHARGING —
             // by the time we reach IDLE the relay is open and both read ~0.
             if (prev == TES_STATE_CHARGING) {
-                s_session_end_sec = snap.elapsed_seconds;
+                s_session_end_sec += seg_s;
                 s_session_end_v   = snap.output_voltage;
             }
-            // Session end: publish when reaching terminal state
-            if (s_session_active && (curr == TES_STATE_IDLE ||
-                                     curr == TES_STATE_FAULT ||
+            // 這一段怎麼結束的，在第一個終止狀態就記下來：等續充的期間故障會被清掉。急停一律以急停為準
+            if (s_session_active && ((!s_end.set && (curr == TES_STATE_IDLE || curr == TES_STATE_FAULT)) ||
                                      curr == TES_STATE_EMERGENCY)) {
-                // 停止原因由狀態機在 enter_ending()/enter_fault()/enter_emergency()
-                // 直接記錄，這裡不再從 stop_mode 反推（舊做法會把使用者手動停止
-                // 誤記成 NORMAL/TIMER/VOLTAGE，且 STOP_REASON_USER/BMS 永遠不會出現）。
-                uint8_t reason = snap.stop_reason;
-                float   stop_v = (reason == STOP_REASON_VOLTAGE) ? s_session_end_v : 0.0f;
-
-                // 開始時還沒對時、現在對到了：用經過的時間回推（同一次開機，同一個時基）
-                uint32_t start_epoch = s_session_start_epoch;
-                if (!start_epoch) {
-                    time_t now = time(NULL);
-                    if (now > 1600000000)
-                        start_epoch = (uint32_t)now - (inputs.tick_ms - s_session_start_up_ms) / 1000u;
-                }
-                charge_session_t sess = {
-                    .duration_s       = s_session_end_sec,
-                    .energy_wh        = s_session_energy_wh,
-                    .stop_voltage_v   = stop_v,
-                    .session_id       = s_trace_session,   // 連結到 trace 的曲線／Log
-                    .soc_start        = s_soc_start,
-                    .soc_end          = snap.soc,
-                    .stop_reason      = reason,
-                    .energy_estimated = !s_session_psu_seen ? 1 : s_session_approx ? ENERGY_Q_APPROX : 0,
-                    // 故障診斷一併存進紀錄，讓歷史頁面能直接說明停止原因
-                    .fault_source     = snap.fault_source,
-                    .fault_ctx_a      = snap.fault_ctx_a,
-                };
-                charger_event_t sess_evt = { .type = EVT_SESSION_COMPLETE,
-                                             .timestamp_ms = inputs.tick_ms };
-                session_event_t sev = {
-                    .rec = { .s = sess, .start_epoch = start_epoch, .ah = s_session_ah },
-                    .start_uptime_ms = s_session_start_up_ms,
-                };
-                // 再加欄位的話這個 memcpy 會靜默寫過頭，因此在編譯期就擋下來
-                _Static_assert(sizeof(session_event_t) <= sizeof(sess_evt.payload),
-                               "session_event_t exceeds charger_event_t.payload");
-                memcpy(sess_evt.payload, &sev, sizeof sev);
-                battery_log_session_end(s_trace_session, s_session_approx);   // 要在 publish 之前：task_log 收到就存
-                event_bus_publish(&sess_evt);
-                s_session_active = false;
+                s_end.set          = true;
+                s_end.reason       = snap.stop_reason;
+                s_end.fault_source = snap.fault_source;
+                s_end.fault_ctx_a  = snap.fault_ctx_a;
             }
+        }
 
+        // 停充點：slow_retry 決定要續充的那一拍記下來
+        if (s_session_active && s_retry.pending && !was_pending && s_pause_n < PAUSE_MAX) {
+            s_pause_ms = inputs.tick_ms;
+            s_pause[s_pause_n++] = (charge_pause_t){
+                .session_id = s_trace_session,
+                .t_s        = (inputs.tick_ms - s_session_start_up_ms) / 1000u,
+                .req_01a    = s_retry.cap_01a,
+                .cur_01a    = (uint16_t)(psu.current * 10.0f + 0.5f),
+                .soc        = s_last_soc,
+            };
+            trace_svc_logf(s_trace_session, "PAUSE #%u SOC %u%%: supply too slow, vehicle asked %.1fA, output %.1fA",
+                           (unsigned)s_pause_n, (unsigned)s_last_soc, s_retry.cap_01a / 10.0f, psu.current);
+        }
+        if (s_retry.pending && s_pause_n) s_pause[s_pause_n - 1].fault = s_retry.flags;
+        if (user_cancel) { s_end.set = true; s_end.reason = STOP_REASON_USER; s_end.fault_source = FAULT_SRC_NONE; s_end.fault_ctx_a = 0; }
+
+        // 整次充電結束才結算成一筆：等續充時不算結束；取消、放棄、續充失敗時在那一拍結算
+        const bool session_open = slow_retry_session_open(&s_retry, snap.state);
+        const bool closed_late  = s_session_active && !session_open && !state_changed;
+        if (s_session_active && !session_open) {
+            // 停止原因由狀態機在 enter_ending()/enter_fault()/enter_emergency()
+            // 直接記錄，這裡不再從 stop_mode 反推（舊做法會把使用者手動停止
+            // 誤記成 NORMAL/TIMER/VOLTAGE，且 STOP_REASON_USER/BMS 永遠不會出現）。
+            uint8_t reason = s_end.reason;
+            float   stop_v = (reason == STOP_REASON_VOLTAGE) ? s_session_end_v : 0.0f;
+
+            // 開始時還沒對時、現在對到了：用經過的時間回推（同一次開機，同一個時基）
+            uint32_t start_epoch = s_session_start_epoch;
+            if (!start_epoch) {
+                time_t now = time(NULL);
+                if (now > 1600000000)
+                    start_epoch = (uint32_t)now - (inputs.tick_ms - s_session_start_up_ms) / 1000u;
+            }
+            charge_session_t sess = {
+                .duration_s       = s_session_end_sec,
+                .energy_wh        = s_session_energy_wh,
+                .stop_voltage_v   = stop_v,
+                .session_id       = s_trace_session,   // 連結到 trace 的曲線／Log
+                .soc_start        = s_soc_start,
+                .soc_end          = s_last_soc,
+                .stop_reason      = reason,
+                .energy_estimated = !s_session_psu_seen ? 1 : s_session_approx ? ENERGY_Q_APPROX : 0,
+                // 故障診斷一併存進紀錄，讓歷史頁面能直接說明停止原因
+                .fault_source     = s_end.fault_source,
+                .fault_ctx_a      = s_end.fault_ctx_a,
+            };
+            charger_event_t sess_evt = { .type = EVT_SESSION_COMPLETE,
+                                         .timestamp_ms = inputs.tick_ms };
+            session_event_t sev = {
+                .rec = { .s = sess, .start_epoch = start_epoch, .ah = s_session_ah },
+                .start_uptime_ms = s_session_start_up_ms,
+            };
+            // 再加欄位的話這個 memcpy 會靜默寫過頭，因此在編譯期就擋下來
+            _Static_assert(sizeof(session_event_t) <= sizeof(sess_evt.payload),
+                           "session_event_t exceeds charger_event_t.payload");
+            memcpy(sess_evt.payload, &sev, sizeof sev);
+            battery_log_session_end(s_trace_session, s_session_approx);   // 要在 publish 之前：task_log 收到就存
+            log_svc_set_pauses(s_pause, s_pause_n);
+            event_bus_publish(&sess_evt);
+            s_session_active = false;
+        }
+        if (state_changed || closed_late) {
             charger_event_t evt = { .type = EVT_TES_STATE_CHANGED,
                                     .timestamp_ms = inputs.tick_ms };
-            evt.payload[0] = (uint8_t)curr;
+            // 等續充時才結束的，狀態早就回到 IDLE：原本是故障停的就補送故障，不然使用者不會收到通知
+            evt.payload[0] = (uint8_t)(closed_late && s_end.fault_source != FAULT_SRC_NONE ? TES_STATE_FAULT : snap.state);
             // 這一拍的 SOC（2026-12-10）：快照是在上面清掉車端資料之前算的，回到 IDLE 這一拍仍是最後的 SOC。
             // 訂閱者等收到事件再讀 g_snapshot 已經是下一拍、SOC 0 —— 充電完成通知因此一律「SOC 0%」
             evt.payload[1] = snap.soc;
+            // 自動續充的中斷：通知端不當成充電結束（2026-12-27）。等待中被取消的話，那一拍（closed_late）再發一次讓它收尾
+            evt.payload[2] = s_session_active && (snap.state == TES_STATE_IDLE || snap.state == TES_STATE_FAULT);
             event_bus_publish(&evt);
 
             // Trace session 結束：回到 IDLE 代表整個流程（含失敗的握手）已收尾。
             // 必須放在 EVT_SESSION_COMPLETE 發佈之後，那裡還要用 s_trace_session。
-            if (curr == TES_STATE_IDLE && s_trace_session != 0) {
+            if (snap.state == TES_STATE_IDLE && s_trace_session != 0 && !s_session_active) {
                 log_vehicle_signature();     // 「EXT」「SIG」兩種 Log 行是車輛辨識的原始資料
                 trace_svc_session_end(s_trace_session);
                 s_trace_session = 0;

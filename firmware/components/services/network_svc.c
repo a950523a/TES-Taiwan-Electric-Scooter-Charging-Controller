@@ -1354,6 +1354,20 @@ static esp_err_t handle_get_history(httpd_req_t *req)
         cJSON_AddNumberToObject(obj, "session_id",       b->session_id);
         cJSON_AddNumberToObject(obj, "fault_source",     b->fault_source);
         cJSON_AddNumberToObject(obj, "fault_ctx_a",      b->fault_ctx_a);
+        // 途中自動續充過才有：哪裡停、為什麼停（pause_log.h）
+        charge_pause_t ps[PAUSE_MAX];
+        uint8_t np = log_svc_get_pauses(b->session_id, ps);
+        cJSON *pa = np ? cJSON_AddArrayToObject(obj, "pauses") : NULL;
+        for (uint8_t k = 0; pa && k < np; k++) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddNumberToObject(o, "t",     ps[k].t_s);
+            cJSON_AddNumberToObject(o, "gap",   ps[k].gap_s);
+            cJSON_AddNumberToObject(o, "soc",   ps[k].soc);
+            cJSON_AddNumberToObject(o, "req",   ps[k].req_01a / 10.0);
+            cJSON_AddNumberToObject(o, "cur",   ps[k].cur_01a / 10.0);
+            cJSON_AddNumberToObject(o, "fault", ps[k].fault);
+            cJSON_AddItemToArray(pa, o);
+        }
         cJSON_AddItemToArray(arr, obj);
     }
 

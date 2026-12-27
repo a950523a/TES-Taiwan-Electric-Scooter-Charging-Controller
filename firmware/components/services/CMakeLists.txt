@@ -23,6 +23,7 @@ idf_component_register(
         "wifi_plan.c"
         "vehicle_ext.c"
         "battery_log.c"
+        "pause_log.c"
         "esphome_api.c"
         "esphome_svc.c"
     INCLUDE_DIRS

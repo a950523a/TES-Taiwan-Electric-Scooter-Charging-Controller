@@ -15,7 +15,7 @@
 
 typedef struct {
     uint32_t    tick_ms;
-    tes_state_t state;            // 上一拍的狀態
+    tes_state_t state;
     uint8_t     stop_reason;      // stop_reason_t
     uint8_t     fault_source;     // fault_source_t
     uint8_t     vehicle_fault;    // 0x500 byte 0
@@ -35,10 +35,14 @@ typedef struct {
     uint32_t    wait_ms;
     uint16_t    cap_01a;          // 續充的電流上限；0 = 沒有
     uint8_t     count;
+    bool        sent;             // 剛送出 START，狀態機下一拍才會動
 } slow_retry_t;
 
-// 每拍在 tes_sm_tick 之前呼叫；回傳 true = 這一拍要送 START
+// 每拍在 tes_sm_tick 之後呼叫（state 是這一拍的結果）；回傳 true = 下一拍要送 START
 bool slow_retry_tick(slow_retry_t *r, const slow_retry_in_t *in);
+
+// 這次充電還沒結束（充電中、結束中，或正等著續充）。false = 可以結算成一筆紀錄了
+bool slow_retry_session_open(const slow_retry_t *r, tes_state_t state);
 
 // 還有幾秒續充；0 = 沒有在等
 uint8_t slow_retry_wait_s(const slow_retry_t *r, uint32_t tick_ms);

@@ -118,6 +118,12 @@
     '插座不限': 'outlet unlimited',
     '電源降電流太慢，車子中止了充電。{} 秒後以 {} A 自動續充，按停止可以取消。': 'The supply lowered its current too slowly and the vehicle ended the charge. In {} s it resumes at {} A; press Stop to cancel.',
     '已自動續充（第 {} 次），這次充電電流上限 {} A。': 'Resumed automatically (#{}), current limited to {} A for this charge.',
+    '⏸ 第 {} 次停充：{}，SOC {}%': '⏸ Pause #{}: {}, SOC {}%',
+    '原因：電源降電流太慢，車子中止充電（車子要求 {} A，當時約 {} A）': 'Reason: the supply lowered its current too slowly and the vehicle ended the charge (vehicle asked for {} A, about {} A at the time)',
+    '車子回報：': 'Vehicle reported: ',
+    '停了 {} 秒，以 {} A 自動續充': 'Resumed automatically after {} s at {} A',
+    '沒有續充': 'Not resumed',
+    '途中停充 {} 次': 'Paused {}×',
     '電流上限 {} A（比最大電流設定小）': 'Current limited to {} A (below the Max Current setting)',
     '新的熱點密碼（8–63 字）': 'New hotspot password (8–63 characters)',
     '修改熱點密碼': 'Change hotspot password',
@@ -565,7 +571,7 @@
       if (out.indexOf(subs[k][0]) >= 0) out = out.split(subs[k][0]).join(subs[k][1]);
     // 剩下的全形標點（組字串時夾在中間的）換成半形
     out = out.replace(/\u3000/g, ' ').replace(/\uff08/g, ' (').replace(/\uff09/g, ')')
-             .replace(/\uff1a/g, ': ').replace(/\uff0c/g, ', ').replace(/\u3002/g, '. ');
+             .replace(/\uff1a/g, ': ').replace(/\uff0c/g, ', ').replace(/\u3001/g, ', ').replace(/\u3002/g, '. ');
     // \u9084\u6709\u4e2d\u6587\u5b57\u6c92\u7ffb\u5230\uff1a\u6574\u6bb5\u7dad\u6301\u4e2d\u6587\u3002\u534a\u4e2d\u534a\u82f1\u6bd4\u54ea\u4e00\u7a2e\u90fd\u96e3\u8b80
     return /[\u4e00-\u9fff]/.test(out) ? s : out;
   }

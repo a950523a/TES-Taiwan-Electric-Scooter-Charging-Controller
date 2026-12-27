@@ -170,6 +170,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 .hist-table tr.hdet>td{padding:0;border-bottom:1px solid #1e1e1e;background:#131313}
 .hdet-in{padding:10px 8px 12px}
 .trow-only td{color:#7a7a7a}
+.hist-table tr.hpause td{color:#999;font-size:.85em;line-height:1.6;white-space:normal;text-align:left;padding-top:2px}
 .tr-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 7px}
 .tr-head .t{color:#999;font-size:.8em}
 .tr-head input{background:#111;color:#ccc;border:1px solid #2e2e2e;border-radius:5px;
@@ -2241,7 +2242,7 @@ function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 // 三個共用時間軸的堆疊面板：電壓 / 電流 / SOC。
 // 不把三條線疊在同一張圖，是因為 V(54–67)、A(0–15)、SOC(0–100) 尺度差太多，
 // 疊起來必定有一條被壓扁到看不出變化。
-function drawChart(box,rd,S,approx){
+function drawChart(box,rd,S,approx,pauses){
   if(!S.length){box.innerHTML='<div class="tr-empty">此次沒有曲線資料</div>';return;}
 
   const {W,H,ML,MR,MT,MB,GAP}=CH;
@@ -2258,6 +2259,9 @@ function drawChart(box,rd,S,approx){
   ];
 
   const x=t=>ML+PW*t/tMax;
+  // 自動續充的停充區間（/history 的 pauses）：t 從開始充電起算，曲線從握手起算，差一段
+  const c0=(S.find(s=>s[5]===3)||S[0])[0];
+  const bands=(pauses||[]).map(p=>[x(Math.min(tMax,c0+p.t*1000)),x(p.gap?Math.min(tMax,c0+(p.t+p.gap)*1000):tMax)]);
   let svg=`<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif">`;
 
   panels.forEach((p,pi)=>{
@@ -2279,6 +2283,10 @@ function drawChart(box,rd,S,approx){
     const y=v=>y0+PH-PH*Math.min(Math.max(v,vMin)-vMin,span)/span;
 
     svg+=`<rect x="${ML}" y="${y0}" width="${PW}" height="${PH}" fill="#0f0f0f" stroke="#1e1e1e"/>`;
+    bands.forEach((b,i)=>{
+      svg+=`<rect x="${b[0].toFixed(1)}" y="${y0}" width="${Math.max(2,b[1]-b[0]).toFixed(1)}" height="${PH}" fill="#fa3" opacity=".28"/>`;
+      if(pi===0)svg+=`<text x="${Math.min(b[1]+3,ML+PW-22).toFixed(1)}" y="${y0+PH-4}" fill="#fb6" font-size="10">⏸${i+1}</text>`;
+    });
     for(let g=0;g<=2;g++){
       const gv=vMin+span*g/2, gy=y(gv);
       svg+=`<line x1="${ML}" y1="${gy.toFixed(1)}" x2="${ML+PW}" y2="${gy.toFixed(1)}" stroke="#1c1c1c"/>`
@@ -2353,6 +2361,7 @@ function logTime(e,startMs){
 
 function logClass(tx){
   if(tx.startsWith('STATE'))return'st';
+  if(tx.startsWith('PAUSE')||tx.startsWith('RESUME'))return'fa';
   if(tx.indexOf('FAULT')>=0||tx.indexOf('EMERG')>=0)return'fa';
   if(tx.startsWith('RELAY')||tx.startsWith('COUPLER')||tx.startsWith('VP')||tx.startsWith('CP '))return'hw';
   if(tx.startsWith('BMS')||tx.startsWith('0x500')||tx.startsWith('SOC'))return'bms';
@@ -2433,7 +2442,7 @@ function paintDetail(sid){
     +`<button class="tr-btn" onclick="downloadLog(${sid})">⬇ 下載</button></div>`
     +`<div class="tr-log" id="trlog-${sid}"></div>`;
   const d=TR.cache[sid];
-  drawChart(document.getElementById('trch-'+sid),document.getElementById('trrd-'+sid),d.samples,TR.approx.has(sid));
+  drawChart(document.getElementById('trch-'+sid),document.getElementById('trrd-'+sid),d.samples,TR.approx.has(sid),(TR.rows.find(r=>r.session_id===sid)||{}).pauses);
   document.getElementById('trf-'+sid).addEventListener('input',()=>renderLog(sid));
   renderLog(sid);
 }
@@ -2501,6 +2510,19 @@ async function loadEnergy(){
   box.style.display='';
 }
 
+// 自動續充的整段算一次充電，途中在哪裡停、為什麼停列在那一筆下面（曲線不在了也看得到）
+function pausesHtml(r){
+  return (r.pauses||[]).map((p,i)=>{
+    const at=r.start_epoch?new Date((r.start_epoch+p.t)*1000).toLocaleTimeString(window.I18N?I18N.locale:'zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false})
+                          :'+'+fmtDur(p.t*1000);
+    const f=bitNames(p.fault,V500_FAULT_BITS).join('、');
+    return `<div><span style="color:#fb6">⏸ 第 ${i+1} 次停充：${at}，SOC ${p.soc}%</span><br>`
+      +`<span>原因：電源降電流太慢，車子中止充電（車子要求 ${p.req.toFixed(1)} A，當時約 ${p.cur.toFixed(1)} A）</span><br>`
+      +(f?`<span>車子回報：${f}</span><br>`:'')
+      +(p.gap?`<span>停了 ${p.gap} 秒，以 ${p.req.toFixed(1)} A 自動續充</span>`:'<span>沒有續充</span>')+'</div>';
+  }).join('');
+}
+
 function rowHtml(r){
   const sid=r.session_id||0;
   const can=sid&&TR.haveTrace.has(sid);   // 曲線/Log 只在 RAM，重開機就沒了
@@ -2539,11 +2561,12 @@ function rowHtml(r){
     const ahHist=(typeof r.ah==='number')?`<br><span style="color:#777;font-size:.75em">${fmtAh(r.ah)}</span>`:'';
     cells=`<td>${when}</td><td>${dur}</td><td>${r.energy_wh.toFixed(2)} Wh${whEst}${ahHist}</td>`
          +`<td>${r.soc_start}% → ${r.soc_end}%</td>`
-         +`<td><span class="${STOP_CLS[ri]}">${reasonText}</span></td>`;
+         +`<td><span class="${STOP_CLS[ri]}">${reasonText}</span>${(r.pauses||[]).length?`<br><span style="color:#fb6;font-size:.75em">途中停充 ${r.pauses.length} 次</span>`:''}</td>`;
   }
 
   let html=`<tr${click}${r.kind==='trace'?' class="trow-only'+(can?' hrow':'')+'"':''}>`
           +`<td class="cr">${cr}</td>${cells}</tr>`;
+  if((r.pauses||[]).length)html+=`<tr class="hpause"><td></td><td colspan="5">${pausesHtml(r)}</td></tr>`;
   if(can){
     html+=`<tr class="hdet" id="hdet-${sid}" style="display:none">`
          +`<td colspan="6"><div class="hdet-in"></div></td></tr>`;

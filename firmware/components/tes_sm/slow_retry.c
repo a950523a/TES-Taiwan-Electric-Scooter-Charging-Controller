@@ -20,6 +20,9 @@ bool slow_retry_tick(slow_retry_t *r, const slow_retry_in_t *in)
 {
     tes_state_t prev = r->prev;
     r->prev = in->state;
+    // 送了 START 狀態機卻沒動（例如剛好在更新韌體）：放棄，上限不能留到下一次充電
+    if (r->sent && in->state == TES_STATE_IDLE) { reset(r, in->state); return false; }
+    r->sent = false;
 
     if (in->state == TES_STATE_CHARGING) {
         if (prev != TES_STATE_CHARGING) { r->last_req_01a = 0; r->flags = 0; }
@@ -58,12 +61,19 @@ bool slow_retry_tick(slow_retry_t *r, const slow_retry_in_t *in)
         }
         if (t < SLOW_RETRY_WAIT_MS && !in->user_start) return false;
         r->pending = r->waiting = false;
+        r->sent = true;
         return true;
     }
 
     // 續充結束（充飽、按停止、握手失敗）回到待機：下一次充電從頭來。剛送出 START 的那一拍 state 還是 IDLE
     if (in->state == TES_STATE_IDLE && prev != TES_STATE_IDLE) reset(r, in->state);
     return false;
+}
+
+bool slow_retry_session_open(const slow_retry_t *r, tes_state_t state)
+{
+    if (state != TES_STATE_IDLE && state != TES_STATE_FAULT && state != TES_STATE_EMERGENCY) return true;
+    return r->pending || r->sent;
 }
 
 uint8_t slow_retry_wait_s(const slow_retry_t *r, uint32_t tick_ms)
