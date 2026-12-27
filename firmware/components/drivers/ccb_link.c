@@ -193,8 +193,7 @@ uint16_t ccb_power_w(float in_v, uint16_t outlet_da, uint16_t board_limit_w)
 uint16_t ccb_quantize_i(const ccb_data_t *d, uint16_t i_ca)
 {
     uint16_t lo = d->i_min_ca > CCB_I_FLOOR_CA ? d->i_min_ca : CCB_I_FLOOR_CA;
-    uint16_t hi = CCB_CTRL_I_MAX_CA;
-    if (d->i_max_ca && d->i_max_ca < hi) hi = d->i_max_ca;
+    uint16_t hi = d->i_max_ca ? d->i_max_ca : UINT16_MAX;
     uint16_t q = (uint16_t)(i_ca / STEP_I_CA * STEP_I_CA);
     if (q > hi) q = hi;
     if (q < lo) q = lo;

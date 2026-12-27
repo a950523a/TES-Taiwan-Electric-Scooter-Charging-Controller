@@ -537,7 +537,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
           <div class="lbl2" style="margin-bottom:6px">設定測試（先接假負載，不要接車）</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input type="number" id="ble-tv" step="0.1" style="width:90px" aria-label="測試電壓"><span>V</span>
-            <input type="number" id="ble-ta" step="0.5" min="1" max="53" value="1" style="width:80px" aria-label="測試電流"><span>A</span>
+            <input type="number" id="ble-ta" step="0.5" min="1" value="1" style="width:80px" aria-label="測試電流"><span>A</span>
             <button class="b-scan" onclick="bleTest()">寫入</button>
             <button class="b-scan" id="ble-tend" onclick="bleAct({action:'test_end'})">結束測試</button>
           </div>
@@ -546,7 +546,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
             <input type="checkbox" id="ble-ctl" onchange="bleControl(this)">
             <span>充電時由控制器設定電壓與電流</span>
           </div>
-          <div style="font-size:.75em;color:#888;margin-top:6px;line-height:1.6">關閉時只顯示讀值，電壓電流照控制板自己的設定。開啟後最大電流限 53 A，並受上面的可用功率限制；沒連上或設定沒確認，就不會開始充電。<br>
+          <div style="font-size:.75em;color:#888;margin-top:6px;line-height:1.6">關閉時只顯示讀值，電壓電流照控制板自己的設定。開啟後的電流上限由上面的可用功率 ÷ 輸出電壓換算；沒連上或設定沒確認，就不會開始充電。<br>
             藍牙斷線後電源仍會繼續輸出：充電中斷線時，控制器會斷開主接觸器並停止充電。</div>
         </div>
         <div id="ble-msg" style="font-size:.8em;margin-top:6px"></div>
@@ -2646,7 +2646,7 @@ const BLE_PASS_DEF='0000';   // 控制板的出廠預設密碼：手機 App 會�
 const BLE_ST=['還沒選裝置','連線中…','登入中…','已連線','密碼錯誤'];
 const BLE_ERR=['','密碼錯誤：重新搜尋並輸入正確的密碼（出廠預設 0000）','登入沒有回應','沒有收到有效讀值','設定寫入後讀不回來','目標電壓低於控制板的下限'];
 const BLE_API_ERR={'charging — stop first':'充電中，請先停止','unplug the vehicle first':'請先拔掉充電槍','supply not ready':'電源還沒連上',
-  'voltage out of range':'電壓超出控制板範圍','current out of range':'電流超出控制板範圍（最低通常是 2 A，最高 53 A）',
+  'voltage out of range':'電壓超出控制板範圍','current out of range':'電流超出控制板範圍（最低通常是 2 A）',
   'bad password':'密碼最多 32 個字元','controller is powered by this supply':'控制器的電來自這台電源，不能關閉','outlet out of range':'插座電流要填 0（不限）或 5～63 A','device not in the scan list':'請重新搜尋裝置'};
 let bleTimer=null,bleFoundKey='';
 

@@ -99,7 +99,7 @@ int main(void)
     ccb_set_target(&c, 10080, 0); run(&c, &b, 200); OK(b.a == 1.0f);   // 0 A = 下限 1 A，控制器要取電
     run(&c, &b, 1000); OK(ccb_target_ok(&c));
 
-    // 上限：控制板的電流（50 A，比我們的 53 A 低）與電壓上限；低於下限拒絕
+    // 上限：控制板自己的電流（50 A）與電壓上限，我們不另外設；低於下限拒絕
     ccb_set_target(&c, 12000, 6000); run(&c, &b, 4000); OK(b.a == 50.0f && b.v == 101.0f);
     int w = b.n_a8; ccb_set_target(&c, 5880, 500); run(&c, &b, 3000);
     OK(b.n_a8 == w && !ccb_target_ok(&c) && c.err == CCB_ERR_RANGE && !c.drop);
@@ -171,7 +171,9 @@ int main(void)
         if (l && (i & 1)) x[0] = (uint8_t)(0xFA + rand() % 6);
         ccb_on_notify(&c, x, l, T);
         OK(c.d.v == c.d.v && c.d.v <= 1000.0f && c.d.group >= 1 && c.d.group <= 4);
-        OK(ccb_quantize_i(&c.d, 5000) <= CCB_CTRL_I_MAX_CA || c.d.i_min_ca > CCB_CTRL_I_MAX_CA);
+        OK(!c.d.i_max_ca || ccb_quantize_i(&c.d, 65535) <= c.d.i_max_ca || ccb_quantize_i(&c.d, 0) > c.d.i_max_ca);
+        ccb_data_t nd = c.d; nd.i_max_ca = nd.i_min_ca = 0;
+        OK(ccb_quantize_i(&nd, 6220) == 6200);   // 控制板沒說上限：照要求寫
         c.state = CCB_READY;
     }
 

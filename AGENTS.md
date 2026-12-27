@@ -888,7 +888,7 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   readings only: the state machine sees "no PSU to depend on" (`monitor_only`) but uses the measured current.
   On = `psu_slow_link` + `psu_not_ready`: the relay cannot close until the values are written **and read back**;
   10 s without that → `PSU_LOST` with `ctx_b` 0x4000. ENDING waits ≤ 4 s for the current to fall; over-current is
-  6 s, longer while the current still falls (readings arrive once a second). Set current is capped at 53 A (author, 2026-12-27: up to 5290 W; was 15 A), normally limited first by the available power. Tests: `test/test_slow_psu.c`.
+  6 s, longer while the current still falls (readings arrive once a second). No current cap of our own (author, 2026-12-27; was 15 A): the limit is available power ÷ output voltage, and the board's own reported maximum. Tests: `test/test_slow_psu.c`.
 - **Only two commands are ever written: `A8` (voltage + current) and `A6` (output on/off, by hand only)** (user's decision, 2026-12-26). Never the
   power limit, calibration or any other board setting; the test fails on any other command. **Off is refused unless `ble_own12v` is set**: on today's
   hardware the charger's 12 V comes from this output, so off cuts the charger itself. Output off also counts as `psu_not_ready`. The board's maximum power is read (`FF` float 11) and only used.

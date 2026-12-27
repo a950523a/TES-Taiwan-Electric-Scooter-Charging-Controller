@@ -13,8 +13,8 @@
 
 #define CCB_PASS_MAX         32
 #define CCB_TX_MAX           (1 + CCB_PASS_MAX)
-#define CCB_CTRL_I_MAX_CA    5300    // 控制模式的電流上限 53.00 A：使用者 2026-12-27 同意用到 5290 W（100 V 時約 53 A）。
-                                     // 平常先被可用功率（插座上限、控制板最大功率）限制
+// 我們不另外設電流上限（使用者 2026-12-27）：上限 = 可用功率 ÷ 輸出電壓（psu_driver_current_cap_01a），
+// 寫入時只再套控制板自己回報的最大電流 —— 超過它控制板不會收
 #define CCB_I_FLOOR_CA       100     // 「0 A」實際寫 1.00 A：控制器自己要從這條輸出取電。控制板的下限更高就用它的（實機 2 A）
 
 #define CCB_LIVE_TIMEOUT_MS  4000u   // 這麼久沒有有效讀值 = 斷線
