@@ -921,6 +921,8 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
     waiting while the reading still falls (≥ 0.3 A within 2.5 s), at most `OC_SLOW_MAX_MS` (20 s). A current that does not fall stops at 6 s as before.
     On a vehicle (2026-12-27): 10 → 3 A passed.
   - **High current passed (2026-12-27, V1.1/V1.2 board, SOC 7–20 %):** 10, 20, 30, 40 and 53 A, ~4.7 kW DC, 220 V / 23 A AC. Ramp 1–2 A/s, no Bluetooth loss in 6 min.
+  - **Power-derived limit passed (2026-12-27, SOC 22–38 %):** Max Current 65 A, 5290 W available → 58.5 A, falling to 57.5–58 A as the voltage rose; ~5.2 kW held 4 min,
+    ~25 A AC, no Bluetooth loss. Stepping Max Current 45/32/20/8/3 A (15 s each) and then stopping: no over-current fault, only 3 A left at the stop.
   - **Known: a stop at high current makes the vehicle open its contactor under load.** Stopped by hand at 53 A: the vehicle withdrew its request after 0.3 s and the output
     voltage jumped (battery gone) after ~0.7 s, while the board only starts to lower the current after ~2 s. Our relay opened at 4 s with no current left.
     Lowering Max Current in steps before the stop avoids it; doing that in the firmware is not decided.
