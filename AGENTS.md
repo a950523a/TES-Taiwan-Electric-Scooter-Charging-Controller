@@ -923,6 +923,9 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   - **High current passed (2026-12-27, V1.1/V1.2 board, SOC 7–20 %):** 10, 20, 30, 40 and 53 A, ~4.7 kW DC, 220 V / 23 A AC. Ramp 1–2 A/s, no Bluetooth loss in 6 min.
   - **Power-derived limit passed (2026-12-27, SOC 22–38 %):** Max Current 65 A, 5290 W available → 58.5 A, falling to 57.5–58 A as the voltage rose; ~5.2 kW held 4 min,
     ~25 A AC, no Bluetooth loss. Stepping Max Current 45/32/20/8/3 A (15 s each) and then stopping: no over-current fault, only 3 A left at the stop.
+  - **Known, not fixed: the vehicle aborts when its request drops faster than the board can follow (2026-12-27).** At SOC 80 % the request went 54.3 → 33 A in one step;
+    the board only started down after ~3 s and still read 51.4 A at 5.0 s, when the vehicle sent 0x500 fault 0x09 (supply system + current difference) and opened its contactor.
+    Recorded as stop reason 4 (BMS). Steps of up to 13 A were accepted the same day. Charging above 80 % with this supply is untested at high current.
   - **Known: a stop at high current makes the vehicle open its contactor under load.** Stopped by hand at 53 A: the vehicle withdrew its request after 0.3 s and the output
     voltage jumped (battery gone) after ~0.7 s, while the board only starts to lower the current after ~2 s. Our relay opened at 4 s with no current left.
     Lowering Max Current in steps before the stop avoids it; doing that in the firmware is not decided.
