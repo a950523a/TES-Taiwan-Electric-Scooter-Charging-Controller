@@ -1,5 +1,6 @@
 #include "globals.h"
 #include "tes_protocol/tes_sm.h"
+#include "tes_protocol/slow_retry.h"
 #include "tes_protocol/tes_codec.h"
 #include "tes_protocol/tes_types.h"
 #include "drivers/can_driver.h"
@@ -32,6 +33,8 @@ static const char *TAG = "task_tes_sm";
 #define TICK_MS 10
 
 static tes_sm_t  s_sm;
+// 給 /status：續充上限 0.1 A（bit 0-15）、第幾次（16-23）、還有幾秒開始（24-31）；0 = 沒有續充
+_Atomic uint32_t g_slow_retry = 0;
 
 // Session energy tracking
 static bool     s_session_active        = false;
@@ -468,6 +471,40 @@ void task_tes_sm(void *arg)
         inputs.stop_energy_wh     = cfg.stop_energy_wh;
         inputs.session_energy_wh  = s_session_active ? s_session_energy_wh : 0.0f;
         inputs.auto_start_enabled = cfg.auto_start;
+        // 藍牙電源降太慢被車子中止 → 用車子中止前要求的電流自動續充（slow_retry.h）
+        {
+            static slow_retry_t s_retry;
+            static float        s_base_wh;     // 前幾段已充的量與時間：依電量／時間停止時接著算，不重新起算
+            static uint32_t     s_base_s;
+            slow_retry_in_t ri = {
+                .tick_ms = inputs.tick_ms, .state = s_sm.state,
+                .stop_reason = s_sm.last_stop_reason, .fault_source = s_sm.fault_source,
+                .vehicle_fault = inputs.vehicle_status.fault_flags,
+                .req_01a = inputs.vehicle_status.charge_current_cmd, .current_a = psu.current,
+                .slow_supply = psu.slow_link && i_commandable && i_valid,
+                .supply_ready = inputs.psu_connected && !psu.not_ready,
+                .user_start = inputs.start_requested,
+                .cancel = inputs.stop_requested || inputs.emergency_requested || ota_svc_busy(),
+            };
+            if (slow_retry_tick(&s_retry, &ri)) {
+                s_base_wh += s_session_energy_wh;
+                s_base_s  += s_session_end_sec;
+                inputs.start_requested = true;
+                ESP_LOGW(TAG, "resume #%u at %u.%u A: supply could not follow the vehicle",
+                         s_retry.count, s_retry.cap_01a / 10u, s_retry.cap_01a % 10u);
+            }
+            if (s_retry.count == 0) { s_base_wh = 0.0f; s_base_s = 0; }
+            // 上限壓低不能讓自動開始從「超過 15 A 停用」變成啟用
+            if (s_retry.cap_01a && s_retry.cap_01a < inputs.max_current_01a) {
+                if (inputs.max_current_01a > 150u) inputs.auto_start_enabled = false;
+                inputs.max_current_01a = s_retry.cap_01a;
+            }
+            inputs.session_energy_wh += s_base_wh;
+            uint32_t base_min = s_base_s / 60u;
+            inputs.charge_timer_min = base_min < inputs.charge_timer_min ? (uint16_t)(inputs.charge_timer_min - base_min) : 0;
+            atomic_store(&g_slow_retry, (uint32_t)s_retry.cap_01a | (uint32_t)s_retry.count << 16 |
+                                        (uint32_t)slow_retry_wait_s(&s_retry, inputs.tick_ms) << 24);
+        }
         // 韌體更新中（線上或上傳，2026-10-27）不開始充電：更新一完成就重開機，會把剛開始的充電硬切掉。
         // 按鍵、網頁、App、MQTT、排程都是 start_requested，自動開始看 auto_start_enabled，一起擋
         if (ota_svc_busy()) {

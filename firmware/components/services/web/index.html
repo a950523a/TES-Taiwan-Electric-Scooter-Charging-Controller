@@ -201,6 +201,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 <!-- 狀態卡 -->
 <div class="card">
   <div class="badge s-idle" id="badge">STANDBY</div>
+  <div id="resume-note" style="display:none;color:#fb6;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
   <div id="volt-over" style="display:none;color:#f96;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
   <div class="row">
     <span class="lbl">輸出電壓</span>
@@ -1141,6 +1142,12 @@ async function poll(){
       }
       psEl.innerHTML=`<span class="dot" style="background:${pdot}"></span>${ptxt}`;
     }
+    // 藍牙電源降太慢被車子中止 → 自動用較低電流續充
+    const rn=document.getElementById('resume-note');
+    rn.style.display=d.resume_cap?'':'none';
+    if(d.resume_cap)rn.textContent=d.resume_wait_s>0
+      ?`電源降電流太慢，車子中止了充電。${d.resume_wait_s} 秒後以 ${d.resume_cap.toFixed(1)} A 自動續充，按停止可以取消。`
+      :`已自動續充（第 ${d.resume_count} 次），這次充電電流上限 ${d.resume_cap.toFixed(1)} A。`;
     // 電源節點回報的 AC 輸入與可用功率：電流會被收到「功率 ÷ 最大電壓」
     const pwrRow=document.getElementById('psu-pwr-row');
     if(d.psu_pmax_w!==undefined){

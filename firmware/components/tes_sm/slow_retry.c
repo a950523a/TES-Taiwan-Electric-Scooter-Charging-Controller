@@ -1,0 +1,74 @@
+#include "tes_protocol/slow_retry.h"
+#include "tes_protocol/tes_wire.h"
+#include <string.h>
+
+#define FLAGS_OK  (V500_FAULT_SUPPLY_SYSTEM | V500_FAULT_CURRENT_DIFF)
+
+static void reset(slow_retry_t *r, tes_state_t st)
+{
+    memset(r, 0, sizeof *r);
+    r->prev = st;
+}
+
+static bool aborted_by_vehicle(const slow_retry_in_t *in)
+{
+    if (in->state == TES_STATE_ENDING) return in->stop_reason == STOP_REASON_BMS;
+    return in->state == TES_STATE_FAULT && in->fault_source == FAULT_SRC_BMS_FAULT;
+}
+
+bool slow_retry_tick(slow_retry_t *r, const slow_retry_in_t *in)
+{
+    tes_state_t prev = r->prev;
+    r->prev = in->state;
+
+    if (in->state == TES_STATE_CHARGING) {
+        if (prev != TES_STATE_CHARGING) { r->last_req_01a = 0; r->flags = 0; }
+        if (in->req_01a) r->last_req_01a = in->req_01a;
+        return false;
+    }
+
+    if (prev == TES_STATE_CHARGING) {
+        // 上限要比上一次低才有意義：已經照 33 A 充還是被中止，再用 33 A 試也一樣
+        bool ok = !in->cancel && in->slow_supply && aborted_by_vehicle(in) &&
+                  r->last_req_01a >= SLOW_RETRY_MIN_01A &&
+                  in->current_a >= (float)r->last_req_01a / 10.0f + SLOW_RETRY_EXCESS_A &&
+                  (r->cap_01a == 0 || r->last_req_01a < r->cap_01a) && r->count < SLOW_RETRY_MAX;
+        if (!ok) { reset(r, in->state); return false; }
+        r->pending = true;
+        r->waiting = false;
+        r->cap_01a = r->last_req_01a;
+        r->count++;
+    }
+
+    // 等待中被別的路徑開始了（電源還沒就緒時按 START、自動開始）：不再自己送 START，上限留著
+    if (r->pending && r->waiting && in->state != TES_STATE_IDLE) r->pending = r->waiting = false;
+
+    if (r->pending) {
+        if (in->state != TES_STATE_IDLE) r->flags |= in->vehicle_fault;
+        // 電池過壓、高溫等其他故障不續充；急停、拔槍造成的故障也不續充
+        bool bad = (r->flags & (uint8_t)~FLAGS_OK) != 0 || in->state == TES_STATE_EMERGENCY ||
+                   (in->state == TES_STATE_FAULT && in->fault_source != FAULT_SRC_BMS_FAULT);
+        if (in->cancel || bad) { reset(r, in->state); return false; }
+        if (in->state != TES_STATE_IDLE) return false;
+        if (!r->waiting) { r->waiting = true; r->wait_ms = in->tick_ms; }
+        uint32_t t = in->tick_ms - r->wait_ms;
+        if (!in->supply_ready) {
+            if (t >= SLOW_RETRY_GIVEUP_MS) reset(r, in->state);
+            return false;
+        }
+        if (t < SLOW_RETRY_WAIT_MS && !in->user_start) return false;
+        r->pending = r->waiting = false;
+        return true;
+    }
+
+    // 續充結束（充飽、按停止、握手失敗）回到待機：下一次充電從頭來。剛送出 START 的那一拍 state 還是 IDLE
+    if (in->state == TES_STATE_IDLE && prev != TES_STATE_IDLE) reset(r, in->state);
+    return false;
+}
+
+uint8_t slow_retry_wait_s(const slow_retry_t *r, uint32_t tick_ms)
+{
+    if (!r->pending) return 0;
+    uint32_t t = r->waiting ? tick_ms - r->wait_ms : 0;
+    return t >= SLOW_RETRY_WAIT_MS ? 1u : (uint8_t)((SLOW_RETRY_WAIT_MS - t + 999u) / 1000u);
+}

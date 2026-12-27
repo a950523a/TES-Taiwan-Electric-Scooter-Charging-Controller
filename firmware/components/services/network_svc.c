@@ -351,6 +351,15 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "fault_ctx_a",       snap.fault_ctx_a);    // 意義依 fault_source
     cJSON_AddNumberToObject(root, "fault_ctx_b",       snap.fault_ctx_b);
     cJSON_AddNumberToObject(root, "stop_reason",       snap.stop_reason);    // stop_reason_t
+    {   // 電源降太慢被車子中止，自動用較低電流續充（slow_retry.h）
+        extern _Atomic uint32_t g_slow_retry;
+        uint32_t v = atomic_load(&g_slow_retry);
+        if (v) {
+            cJSON_AddNumberToObject(root, "resume_cap",    (v & 0xFFFFu) / 10.0);
+            cJSON_AddNumberToObject(root, "resume_count",  (v >> 16) & 0xFFu);
+            cJSON_AddNumberToObject(root, "resume_wait_s", v >> 24);
+        }
+    }
     cJSON_AddBoolToObject  (root, "wifi_connected",    s_connected);
     cJSON_AddStringToObject(root, "ip",                s_ip_str);
     cJSON_AddStringToObject(root, "sta_ssid",          s_connected ? s_sta_ssid : "");

@@ -1,0 +1,122 @@
+// 主機測試：gcc -std=c11 -Wall -Wextra -Werror -Icomponents/tes_sm/include -Icomponents/tes_protocol/include components/tes_sm/slow_retry.c components/tes_sm/tes_sm.c components/tes_protocol/tes_codec.c test/test_slow_retry.c -o t && ./t
+// 電源降太慢被車子中止 → 用車子中止前要求的電流續充（2026-12-27）
+#include "tes_protocol/slow_retry.h"
+#include "tes_protocol/tes_sm.h"
+#include "tes_protocol/tes_wire.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int n;
+#define OK(x) do { n++; if (!(x)) { printf("FAIL line %d: %s (state %d cap %u count %u)\n", __LINE__, #x, i.state, r.cap_01a, r.count); exit(1); } } while (0)
+static slow_retry_t r; static slow_retry_in_t i;
+
+static int run(tes_state_t st, int ticks)      // 回傳送了幾次 START
+{
+    int s = 0; i.state = st;
+    while (ticks-- > 0) { i.tick_ms += 10; s += slow_retry_tick(&r, &i); }
+    return s;
+}
+static void fresh(void)
+{
+    memset(&r, 0, sizeof r); memset(&i, 0, sizeof i);
+    i.tick_ms = 0xFFFFF000u;                   // 連計時溢位一起測
+    i.slow_supply = i.supply_ready = true; run(TES_STATE_IDLE, 10);
+}
+static void charge_abort(uint16_t req, float amps, uint8_t flags)
+{
+    i.vehicle_fault = 0; i.req_01a = 543; i.current_a = 54; run(TES_STATE_PRE_CHARGE, 5); run(TES_STATE_CHARGING, 100);
+    i.req_01a = req; i.current_a = amps; run(TES_STATE_CHARGING, 500);
+    i.stop_reason = STOP_REASON_BMS; i.vehicle_fault = flags; i.req_01a = 0;
+    run(TES_STATE_ENDING, 300); run(TES_STATE_FINALIZE, 1); i.vehicle_fault = 0;
+}
+
+// 接上真的狀態機：跟 task_tes_sm.c 一樣的順序，車子收到太大的電流 5 秒就中止
+static void with_sm(void)
+{
+    static tes_sm_t sm; static tes_sm_inputs_t in; static tes_sm_outputs_t out; tes_sm_config_t cfg = {0};
+    memset(&in, 0, sizeof in); memset(&r, 0, sizeof r); tes_sm_init(&sm, &cfg);
+    in.max_voltage_01v = 1010; in.target_soc = 100; in.measured_voltage = 90; in.psu_voltage = 90;
+    in.psu_connected = in.psu_commandable = in.current_measured = in.psu_slow_link = true;
+    float cur = 0, target = 0; int over = 0, sessions = 0, aborts = 0; tes_state_t prev = TES_STATE_IDLE; int soc = 7000, since = 0;
+    for (int t = 1; t < 400000 && soc < 10000; t++) {
+        in.tick_ms = (uint32_t)t * 10u; in.cp_sample_seq = (uint32_t)t / 10u;
+        in.max_current_01a = 520; in.start_requested = t == 50;
+        slow_retry_in_t ri = { .tick_ms = in.tick_ms, .state = sm.state, .stop_reason = sm.last_stop_reason,
+            .fault_source = sm.fault_source, .vehicle_fault = in.vehicle_status.fault_flags,
+            .req_01a = in.vehicle_status.charge_current_cmd, .current_a = cur, .slow_supply = true, .supply_ready = true };
+        if (slow_retry_tick(&r, &ri)) in.start_requested = true;
+        if (r.cap_01a && r.cap_01a < in.max_current_01a) in.max_current_01a = r.cap_01a;
+        tes_sm_tick(&sm, &in, &out);
+        // 車子
+        in.cp_voltage = out.vp_relay ? 9.0f : 0.0f;
+        since = sm.state == TES_STATE_IDLE ? 0 : since + 1;
+        if (since == 0) { memset(&in.vehicle_status, 0, sizeof in.vehicle_status); in.vehicle_status.status_flags = V500_ST_CONTACTOR_OPEN; over = 0; }
+        in.vehicle_status.charge_voltage_limit = 1008; in.vehicle_params.soc = (uint8_t)(soc / 100);
+        if (since == 50) in.vehicle_status.status_flags |= V500_ST_CHARGE_PERMIT;
+        if (since == 100) in.vehicle_status.status_flags &= (uint8_t)~V500_ST_CONTACTOR_OPEN;
+        if (sm.state == TES_STATE_CHARGING) {
+            uint16_t want = soc >= 9000 ? 100 : soc >= 8000 ? 330 : 520;      // 80% 與 90% 各降一次
+            in.vehicle_status.charge_current_cmd = want < in.max_current_01a ? want : in.max_current_01a;
+            if (t % 20 == 0) soc++;
+            over = cur > in.vehicle_status.charge_current_cmd / 10.0f + 10.0f ? over + 1 : 0;
+            if (over > 500) { in.vehicle_status.fault_flags = 0x09; in.vehicle_status.status_flags = V500_ST_CONTACTOR_OPEN; aborts++; over = 0; }
+        }
+        if (sm.state == TES_STATE_CHARGING && prev != TES_STATE_CHARGING) sessions++;
+        prev = sm.state;
+        // 電源：每秒降 1.5 A、升 2 A
+        if (out.set_psu_current) target = out.psu_current_target;
+        if (!out.relay_on) cur = 0; else if (cur > target) cur -= 0.015f; else if (cur < target) cur += 0.02f;
+        in.measured_current = in.psu_current = cur;
+    }
+    OK(soc >= 9999); OK(aborts == 2 && sessions == 3); OK(sm.fault_source == 0 || sm.state != TES_STATE_FAULT);
+}
+
+int main(void)
+{
+    // 實機那一次：要求 33 A、實際 51.4 A、故障 0x09 → 10 秒後以 33 A 續充，只送一次 START
+    fresh(); charge_abort(330, 51.4f, 0x09);
+    OK(r.cap_01a == 330 && r.count == 1);
+    OK(run(TES_STATE_IDLE, 990) == 0 && slow_retry_wait_s(&r, i.tick_ms) == 1);
+    OK(run(TES_STATE_IDLE, 20) == 1 && r.cap_01a == 330 && slow_retry_wait_s(&r, i.tick_ms) == 0);
+    // 續充中正常結束 → 清掉，下一次充電不受限
+    run(TES_STATE_PRE_CHARGE, 50); OK(r.cap_01a == 330); i.req_01a = 330; i.current_a = 33; run(TES_STATE_CHARGING, 500); OK(r.cap_01a == 330);
+    i.stop_reason = STOP_REASON_NORMAL; run(TES_STATE_ENDING, 100); run(TES_STATE_FINALIZE, 1); OK(run(TES_STATE_IDLE, 3000) == 0 && r.cap_01a == 0 && r.count == 0);
+    // 握手失敗 → 不再試
+    fresh(); charge_abort(330, 51, 0x09); OK(run(TES_STATE_IDLE, 1100) == 1); run(TES_STATE_PARAM_EXCHANGE, 1500);
+    i.fault_source = FAULT_SRC_VEHICLE_TIMEOUT; run(TES_STATE_FAULT, 500); OK(run(TES_STATE_IDLE, 5000) == 0 && r.cap_01a == 0);
+    // 不該續充的：電流有跟上、其他故障、低於 3 A、一般電源、使用者停止、正常結束、急停
+    fresh(); charge_abort(330, 34, 0x09);   OK(run(TES_STATE_IDLE, 3000) == 0 && !r.cap_01a);
+    for (int f = 0; f < 64; f++) if (f & ~0x09) { fresh(); charge_abort(330, 51, (uint8_t)f); OK(run(TES_STATE_IDLE, 3000) == 0 && !r.cap_01a); }
+    fresh(); charge_abort(29, 20, 0x09);    OK(run(TES_STATE_IDLE, 3000) == 0);
+    fresh(); i.slow_supply = false; charge_abort(330, 51, 0x09); OK(run(TES_STATE_IDLE, 3000) == 0);
+    for (int why = 0; why <= 7; why++) if (why != STOP_REASON_BMS) {
+        fresh(); i.req_01a = 330; i.current_a = 51; run(TES_STATE_CHARGING, 100); i.stop_reason = (uint8_t)why;
+        run(TES_STATE_ENDING, 100); OK(run(TES_STATE_IDLE, 3000) == 0);
+    }
+    fresh(); i.req_01a = 330; i.current_a = 51; run(TES_STATE_CHARGING, 100); run(TES_STATE_EMERGENCY, 100); OK(run(TES_STATE_IDLE, 3000) == 0);
+    // 車子先送故障、許可還在：狀態機走 FAULT，一樣續充；別的故障來源不行
+    fresh(); i.req_01a = 330; i.current_a = 51; run(TES_STATE_CHARGING, 100); i.fault_source = FAULT_SRC_BMS_FAULT; i.vehicle_fault = 8;
+    run(TES_STATE_FAULT, 500); i.vehicle_fault = 0; OK(run(TES_STATE_IDLE, 1100) == 1);
+    fresh(); i.req_01a = 330; i.current_a = 51; run(TES_STATE_CHARGING, 100); i.fault_source = FAULT_SRC_OVER_CURRENT;
+    run(TES_STATE_FAULT, 500); OK(run(TES_STATE_IDLE, 3000) == 0);
+    // 等待中按 STOP 取消；結束流程中按也算
+    fresh(); charge_abort(330, 51, 0x09); run(TES_STATE_IDLE, 300); i.cancel = true; run(TES_STATE_IDLE, 1); i.cancel = false; OK(run(TES_STATE_IDLE, 3000) == 0 && !r.cap_01a);
+    fresh(); i.req_01a = 330; i.current_a = 51; run(TES_STATE_CHARGING, 100); i.stop_reason = STOP_REASON_BMS; run(TES_STATE_ENDING, 10);
+    i.cancel = true; run(TES_STATE_ENDING, 1); i.cancel = false; run(TES_STATE_ENDING, 10); OK(run(TES_STATE_IDLE, 3000) == 0);
+    // 等待中按 START：馬上續充；電源沒就緒就等，一分鐘放棄
+    fresh(); charge_abort(330, 51, 0x09); run(TES_STATE_IDLE, 100); i.user_start = true; OK(run(TES_STATE_IDLE, 1) == 1 && r.cap_01a == 330); i.user_start = false;
+    fresh(); charge_abort(330, 51, 0x09); i.supply_ready = false; OK(run(TES_STATE_IDLE, 3000) == 0 && r.cap_01a); i.supply_ready = true; OK(run(TES_STATE_IDLE, 5) == 1);
+    fresh(); charge_abort(330, 51, 0x09); i.supply_ready = false; OK(run(TES_STATE_IDLE, 6100) == 0 && !r.cap_01a); i.supply_ready = true; OK(run(TES_STATE_IDLE, 3000) == 0);
+    fresh(); charge_abort(330, 51, 0x09); i.supply_ready = false; run(TES_STATE_IDLE, 100); run(TES_STATE_PARAM_EXCHANGE, 100); OK(r.cap_01a == 330);
+    i.supply_ready = true; run(TES_STATE_FAULT, 100); OK(run(TES_STATE_IDLE, 3000) == 0);
+    // 再被中止：上限要越來越低，最多 5 次；一樣的電流不再試
+    fresh(); int c = 0;
+    for (int q = 450; q >= 50; q -= 50) { charge_abort((uint16_t)q, q / 10.0f + 8, 0x09); if (!run(TES_STATE_IDLE, 1100)) break; c++; OK(r.cap_01a == q); }
+    OK(c == 5);
+    fresh(); charge_abort(330, 51, 0x09); OK(run(TES_STATE_IDLE, 1100) == 1);
+    i.req_01a = 330; run(TES_STATE_CHARGING, 50); run(TES_STATE_ENDING, 100); OK(run(TES_STATE_IDLE, 3000) == 0);
+    with_sm();
+    printf("slow_retry: %d checks passed\n", n);
+    return 0;
+}

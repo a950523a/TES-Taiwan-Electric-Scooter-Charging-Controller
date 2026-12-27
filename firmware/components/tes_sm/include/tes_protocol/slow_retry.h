@@ -1,0 +1,44 @@
+#pragma once
+// 降電流跟不上而被車子中止時，用車子中止前要求的電流當上限，自動再充一次（2026-12-27 使用者決定）。
+// 藍牙控制板收到新設定約 3 秒後才開始降，每秒 1～2 A；車子一次降很多（實測 SOC 80% 時 54 → 33 A），
+// 約 5 秒後就判定電流差異並中止。每台車降電流的時間點都不同，不能預先避開，所以改成中止後續充。
+// 純邏輯、不碰硬體；重新開始走一般的 START 流程，所有保護照舊。
+#include <stdbool.h>
+#include <stdint.h>
+#include "tes_protocol/tes_types.h"
+
+#define SLOW_RETRY_EXCESS_A    3.0f     // 中止時實際電流比車子要求高這麼多，才算是降太慢
+#define SLOW_RETRY_MIN_01A     30u      // 車子只要 3 A 以下：快充滿了，不續充
+#define SLOW_RETRY_MAX         5u       // 一輪最多自動續充幾次
+#define SLOW_RETRY_WAIT_MS     10000u   // 回到待機後隔多久再開始（車子要看到 VP 斷過）
+#define SLOW_RETRY_GIVEUP_MS   60000u   // 這麼久電源還沒就緒就放棄
+
+typedef struct {
+    uint32_t    tick_ms;
+    tes_state_t state;            // 上一拍的狀態
+    uint8_t     stop_reason;      // stop_reason_t
+    uint8_t     fault_source;     // fault_source_t
+    uint8_t     vehicle_fault;    // 0x500 byte 0
+    uint16_t    req_01a;          // 0x500 車子要求的電流
+    float       current_a;        // 實測輸出電流
+    bool        slow_supply;      // 反應慢、可命令、而且量得到電流的電源
+    bool        supply_ready;
+    bool        user_start;       // 等待中按 START：馬上續充
+    bool        cancel;           // STOP、急停、韌體更新
+} slow_retry_in_t;
+
+typedef struct {
+    tes_state_t prev;
+    uint16_t    last_req_01a;
+    uint8_t     flags;            // 這次中止看到的車端故障位元
+    bool        pending, waiting;
+    uint32_t    wait_ms;
+    uint16_t    cap_01a;          // 續充的電流上限；0 = 沒有
+    uint8_t     count;
+} slow_retry_t;
+
+// 每拍在 tes_sm_tick 之前呼叫；回傳 true = 這一拍要送 START
+bool slow_retry_tick(slow_retry_t *r, const slow_retry_in_t *in);
+
+// 還有幾秒續充；0 = 沒有在等
+uint8_t slow_retry_wait_s(const slow_retry_t *r, uint32_t tick_ms);

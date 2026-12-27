@@ -116,6 +116,8 @@
     'AC 樁 {} A': 'AC station {} A',
     '插座 {} A': 'outlet {} A',
     '插座不限': 'outlet unlimited',
+    '電源降電流太慢，車子中止了充電。{} 秒後以 {} A 自動續充，按停止可以取消。': 'The supply lowered its current too slowly and the vehicle ended the charge. In {} s it resumes at {} A; press Stop to cancel.',
+    '已自動續充（第 {} 次），這次充電電流上限 {} A。': 'Resumed automatically (#{}), current limited to {} A for this charge.',
     '電流上限 {} A（比最大電流設定小）': 'Current limited to {} A (below the Max Current setting)',
     '新的熱點密碼（8–63 字）': 'New hotspot password (8–63 characters)',
     '修改熱點密碼': 'Change hotspot password',
