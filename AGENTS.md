@@ -919,9 +919,13 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   - Start current = min(5 A, user limit); it used to be 5 A even with a 3 A limit.
   - **Over-current wait (author agreed, 2026-12-26):** a 10 → 5 A step was still at 7.03 A (margin: 7.0) after ~5.8 s. So after `OC_SLOW_MS` (6 s) it keeps
     waiting while the reading still falls (≥ 0.3 A within 2.5 s), at most `OC_SLOW_MAX_MS` (20 s). A current that does not fall stops at 6 s as before.
-    Host-tested; a large step has not been tried on a vehicle.
+    On a vehicle (2026-12-27): 10 → 3 A passed.
+  - **High current passed (2026-12-27, V1.1/V1.2 board, SOC 7–20 %):** 10, 20, 30, 40 and 53 A, ~4.7 kW DC, 220 V / 23 A AC. Ramp 1–2 A/s, no Bluetooth loss in 6 min.
+  - **Known: a stop at high current makes the vehicle open its contactor under load.** Stopped by hand at 53 A: the vehicle withdrew its request after 0.3 s and the output
+    voltage jumped (battery gone) after ~0.7 s, while the board only starts to lower the current after ~2 s. Our relay opened at 4 s with no current left.
+    Lowering Max Current in steps before the stop avoids it; doing that in the firmware is not decided.
   - In the first ~2 s of a charge ENDING can open the relay at once although ~2–3 A already flows (the reading still says 0).
-  Not tested: output on/off, more than 10 A, a full charge, a real radio loss (power cut, distance).
+  Not tested: output on/off, a full charge, a real radio loss (power cut, distance).
   Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
   (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
 - **Crash record:** `crash_rec.c` wraps `esp_panic_handler` and keeps both cores' backtraces, interrupt and I2C0 registers in RTC memory; after
