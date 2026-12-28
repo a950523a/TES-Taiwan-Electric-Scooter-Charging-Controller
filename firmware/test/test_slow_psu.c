@@ -85,16 +85,15 @@ int main(void)
     in.psu_voltage = 98.5f; in.measured_voltage = 100.9f; step(2);          // 真的超過：看 ADC，馬上停
     OK(sm.state == TES_STATE_ENDING && sm.last_stop_reason == STOP_REASON_VOLTAGE);
 
-    // 停止：讀值還是 8 A 時多等，降到 1.0 A（控制板停機時的最低電流）就斷
-    charging(true); in.stop_requested = true; step(200);
-    OK(sm.state == TES_STATE_ENDING && out.relay_on && out.set_psu_current && out.psu_current_target == 0.0f);
-    current(1.02f); step(2); OK(!out.relay_on);
-    current(8.0f); step(2); OK(!out.relay_on);                              // 斷了就不再閉合
-    // 讀值一直不降：最多 4 秒
-    charging(true); in.stop_requested = true; step(390); OK(out.relay_on); step(20); OK(!out.relay_on);
-    // 車端接觸器先斷：馬上斷
-    charging(true); in.stop_requested = true; step(50); OK(out.relay_on);
-    in.vehicle_status.status_flags |= V500_ST_CONTACTOR_OPEN; step(1); OK(!out.relay_on);
+    // 停止：不等電流降下來，兩拍（20 ms）內就斷，搶在車端接觸器（約 0.7 秒）之前；電源同時設成最低
+    charging(true); in.stop_requested = true; step(2);
+    OK(sm.state == TES_STATE_ENDING && !out.relay_on && out.set_psu_current && out.psu_current_target == 0.0f);
+    for (int k = 0; k < 500; k++) { step(1); OK(!out.relay_on); }           // 讀值還停在 8 A：斷了就不再閉合
+    // 自己先暫停（要求電流降太多）走同一條路
+    charging(true); in.slow_pause = true; step(2); OK(sm.state == TES_STATE_ENDING && !out.relay_on);
+    in.slow_pause = false;
+    // 車子自己要求停止
+    charging(true); in.vehicle_status.status_flags &= (uint8_t)~V500_ST_CHARGE_PERMIT; step(2); OK(sm.state == TES_STATE_ENDING && !out.relay_on);
 
     // 藍牙斷線：下一拍就開主繼電器
     charging(true); in.psu_connected = in.psu_commandable = in.current_measured = false; in.psu_voltage = 0; step(1);
@@ -124,8 +123,6 @@ int main(void)
 
     // 原有的可命令電源（有線／ESP-NOW）：0.5 秒就斷、不做過電流判斷、門檻仍是 1.0 A
     charging(false); in.stop_requested = true; step(45); OK(out.relay_on); step(10); OK(!out.relay_on);
-    // 控制板最低 2 A：降到 2 A 就斷開，不用等滿 4 秒；還在 3 A 就繼續等
-    charging(true); in.stop_requested = true; current(3.0f); step(20); OK(out.relay_on); current(2.0f); step(20); OK(!out.relay_on);
     charging(false); in.stop_requested = true; current(1.2f); step(20); OK(out.relay_on);
     charging(false); in.vehicle_status.charge_current_cmd = 30; step(1000); OK(sm.state == TES_STATE_CHARGING);
 

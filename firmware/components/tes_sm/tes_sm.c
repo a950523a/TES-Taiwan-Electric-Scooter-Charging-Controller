@@ -42,9 +42,6 @@
 #define PSU_LOST_NOT_READY   0x4000u
 #define PSU_READY_WAIT_MS   10000u
 // 反應慢的電源（in->psu_slow_link，2026-12-26）：讀值 1 秒一筆、寫入要讀回，時間都要放長。
-// 它停機時停在控制板的最低電流（不是 0；實機是 2 A，寫 1 A 會變 2 A），等電流的門檻要比它高，不然每次都等滿
-#define ENDING_SLOW_I_A        2.5f
-#define ENDING_SLOW_WAIT_MS  4000u
 #define OC_SLOW_MARGIN_01A     20u
 #define OC_SLOW_MS           6000u
 // 控制板每秒只降約 1 A，大幅降電流（10 → 3 A）6 秒降不完。電流還在降就繼續等，最久 OC_SLOW_MAX_MS；
@@ -414,16 +411,14 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
         // 主繼電器等電流降下來才斷（2026-11-09）：原本進 ENDING 的同一拍就把電源設 0 A 又斷繼電器，
         // 電源還沒降下來觸點就分開 —— 每次結束都帶載斷開、燒觸點。現在電源可命令時先等實測電流
         // ≤ ENDING_RELAY_I_A，最多 ENDING_RELAY_WAIT_MS；斷了就不再閉合。旋鈕電源（沒有連線或不能命令）
-        // 等了也不會降，照舊立刻斷
+        // 等了也不會降，照舊立刻斷。
+        // 反應慢的電源（psu_slow_link）也立刻斷（使用者 2026-12-28）：它約 2 秒後才開始降，車子約 0.7 秒就斷開
+        // 自己的接觸器，等下去就變成車子先帶載斷開。順序固定是我們先斷、車子後斷，磨損留在我們這邊
         const bool relay_was_open = sm->ending_relay_open;   // 本 tick 之前就斷了（見下面 CAN 中斷的結束條件）
         {
             float i_now = in->current_measured ? in->measured_current : in->psu_current;
-            bool  hold  = !sm->ending_relay_open && in->psu_connected && in->psu_commandable &&
-                          i_now > (in->psu_slow_link ? ENDING_SLOW_I_A : ENDING_RELAY_I_A) &&
-                          in->tick_ms - sm->state_start_ms <
-                              (in->psu_slow_link ? ENDING_SLOW_WAIT_MS : ENDING_RELAY_WAIT_MS);
-            // 慢的電源等得久：車端接觸器先斷了就不用再等（電流已經是 0，只是讀值還沒更新）
-            if (in->psu_slow_link && (in->vehicle_status.status_flags & V500_ST_CONTACTOR_OPEN)) hold = false;
+            bool  hold  = !sm->ending_relay_open && in->psu_connected && in->psu_commandable && !in->psu_slow_link &&
+                          i_now > ENDING_RELAY_I_A && in->tick_ms - sm->state_start_ms < ENDING_RELAY_WAIT_MS;
             out->relay_on = hold;
             if (!hold) sm->ending_relay_open = true;
         }
