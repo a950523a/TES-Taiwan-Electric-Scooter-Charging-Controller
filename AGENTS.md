@@ -938,7 +938,7 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
   - **Our contactor opens first, the vehicle's second (author, 2026-12-28: the wear belongs on our side).** Closing is the other way round: vehicle first, ours 250 ms after its 0x500
     contactor bit. With this supply ENDING used to wait ≤ 4 s for the current, which reversed the order: the board only starts to lower the current after ~2 s, while the vehicle
     opened at ~0.7 s (output voltage jumps; seen at 53, 54 and 33 A) and ours at 3.3–4 s. ENDING now opens our relay within 20 ms for `psu_slow_link`, under load.
-    Expected to be easy on the contacts because the board's voltage limit is only a few volts above the battery, but not measured. Host-tested; not yet on a vehicle.
+    Expected to be easy on the contacts because the board's voltage limit is only a few volts above the battery, but not measured. On a vehicle (2026-12-28, pause at SOC 80 %, 54 A flowing): ours opened 10 ms after the stop; 0x500 still said the vehicle contactor was closed at 190 ms. Charging again after 14 s.
   Not tested: output on/off, a full charge, a real radio loss (power cut, distance).
   Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
   (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
