@@ -46,6 +46,9 @@ typedef struct {
     // 要靠命令的電源還沒準備好（還沒連上，或設定值還沒寫入並讀回確認）：主繼電器先不閉合。
     // 其他電源一律 false
     bool     psu_not_ready;
+    // 反應慢的電源跟不上車子這次降的電流：正常停充，之後由 slow_retry 用新電流接續（2026-12-28）。
+    // 停止原因記成 STOP_REASON_BMS（車端要求造成的），接續不成時紀錄上就是這個
+    bool     slow_pause;
 
     // 來自 config_svc（每次 tick 更新）
     uint16_t    max_voltage_01v;

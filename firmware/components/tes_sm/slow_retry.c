@@ -16,27 +16,47 @@ static bool aborted_by_vehicle(const slow_retry_in_t *in)
     return in->state == TES_STATE_FAULT && in->fault_source == FAULT_SRC_BMS_FAULT;
 }
 
+// 上限要比上一次低才有意義：已經照 33 A 充還是被中止，再用 33 A 試也一樣
+static bool can_retry(const slow_retry_t *r, const slow_retry_in_t *in)
+{
+    return !in->cancel && in->slow_supply && r->last_req_01a >= SLOW_RETRY_MIN_01A &&
+           in->current_a >= (float)r->last_req_01a / 10.0f + SLOW_RETRY_EXCESS_A &&
+           (r->cap_01a == 0 || r->last_req_01a < r->cap_01a) && r->count < SLOW_RETRY_MAX;
+}
+
+// 車子的要求一次掉很多：電源來不及降，等下去車子會記故障中止，不如自己先停
+static void step_tick(slow_retry_t *r, const slow_retry_in_t *in)
+{
+    uint16_t req = in->req_01a;
+    bool step = req && r->ref_01a > (uint32_t)req + SLOW_STEP_01A &&
+                in->limit_01a >= (uint32_t)req + SLOW_STEP_LIMIT_01A &&
+                in->vehicle_fault == 0 && can_retry(r, in);
+    if (step) {
+        if (!r->stepping) { r->stepping = true; r->step_ms = in->tick_ms; }
+        if (in->tick_ms - r->step_ms >= SLOW_STEP_HOLD_MS) r->pause = r->own = true;
+        return;
+    }
+    r->stepping = false;
+    if (req >= r->ref_01a || in->tick_ms - r->ref_ms >= SLOW_STEP_WINDOW_MS) { r->ref_01a = req; r->ref_ms = in->tick_ms; }
+}
+
 bool slow_retry_tick(slow_retry_t *r, const slow_retry_in_t *in)
 {
     tes_state_t prev = r->prev;
     r->prev = in->state;
     // 送了 START 狀態機卻沒動（例如剛好在更新韌體）：放棄，上限不能留到下一次充電
     if (r->sent && in->state == TES_STATE_IDLE) { reset(r, in->state); return false; }
-    r->sent = false;
+    r->sent = r->pause = false;
 
     if (in->state == TES_STATE_CHARGING) {
-        if (prev != TES_STATE_CHARGING) { r->last_req_01a = 0; r->flags = 0; }
+        if (prev != TES_STATE_CHARGING) { r->last_req_01a = 0; r->flags = 0; r->ref_01a = 0; r->stepping = r->own = false; }
         if (in->req_01a) r->last_req_01a = in->req_01a;
+        step_tick(r, in);
         return false;
     }
 
     if (prev == TES_STATE_CHARGING) {
-        // 上限要比上一次低才有意義：已經照 33 A 充還是被中止，再用 33 A 試也一樣
-        bool ok = !in->cancel && in->slow_supply && aborted_by_vehicle(in) &&
-                  r->last_req_01a >= SLOW_RETRY_MIN_01A &&
-                  in->current_a >= (float)r->last_req_01a / 10.0f + SLOW_RETRY_EXCESS_A &&
-                  (r->cap_01a == 0 || r->last_req_01a < r->cap_01a) && r->count < SLOW_RETRY_MAX;
-        if (!ok) { reset(r, in->state); return false; }
+        if (!aborted_by_vehicle(in) || !can_retry(r, in)) { reset(r, in->state); return false; }
         r->pending = true;
         r->waiting = false;
         r->cap_01a = r->last_req_01a;

@@ -929,6 +929,12 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
     **Automatic resume (author, 2026-12-27, `tes_sm/slow_retry.c`):** slow supply only; the vehicle ended the charge (permit withdrawn or 0x500 fault, bits 0/3 only) while the output was
     ≥ 3 A above its last request → 10 s after IDLE a normal START with that request as the limit. Lower limit each time, at most 5, not below 3 A; STOP during the wait cancels,
     START resumes at once. Energy/timer stop targets keep counting across resumes. **The whole run is one history entry** (author, 2026-12-27): same `session_id`, curve, log and battery record; see "Pauses" under Charge Session History. `/status`: `resume_cap`, `resume_count`, `resume_wait_s`.
+    **Pausing first (author, 2026-12-28, same file; host-tested only, not on a vehicle):** when the vehicle's own request falls by more than 10 A within 1 s (held 0.3 s,
+    output still ≥ 3 A above it, request ≥ 1 A below our limit so that a user lowering Max Current does not count), `slow_retry` asks the state machine for a normal stop
+    (`tes_sm_inputs_t.slow_pause`, recorded as `STOP_REASON_BMS`) instead of waiting ~5 s for the abort, then resumes the same way: 10 s in IDLE, the new current written and read
+    back, START. The vehicle logs no fault, but its contactor still opens with current flowing, as in any stop at high current (next item). Smaller steps, or a fifth
+    pause already used, fall back to the behaviour above. Pauses made by us carry `PAUSE_OWN_STOP` (bit 7 of `fault`; `/history` `own: true`; log `PAUSE #n (charger)`).
+    Steps of up to 13 A were accepted on 2026-12-27, so 10 A (`SLOW_STEP_01A`) pauses a little more often than strictly needed.
   - **Known: a stop at high current makes the vehicle open its contactor under load.** Stopped by hand at 53 A: the vehicle withdrew its request after 0.3 s and the output
     voltage jumped (battery gone) after ~0.7 s, while the board only starts to lower the current after ~2 s. Our relay opened at 4 s with no current left.
     Lowering Max Current in steps before the stop avoids it; doing that in the firmware is not decided.
@@ -1436,7 +1442,7 @@ fresh. Next time the record changes, add another branch there rather than discar
 
 **Pauses (`pause_log.c`, pure, host-tested, 2026-12-27).** An automatic resume does not end the session: `task_tes_sm` closes the record only when
 `slow_retry_session_open()` is false, so energy, Ah, charging seconds (pauses excluded), SOC start, trace and battery record run on. Each pause is kept as a 16-byte
-`charge_pause_t` (seconds since the start, seconds until resumed or 0, SOC, requested and actual current, 0x500 fault bits) in NVS `tes_hist`/`pauses` (max 40, oldest dropped,
+`charge_pause_t` (seconds since the start, seconds until resumed or 0, SOC, requested and actual current, 0x500 fault bits + bit 7 = our own stop) in NVS `tes_hist`/`pauses` (max 40, oldest dropped,
 only the used length is written), handed over with `log_svc_set_pauses()` because the event payload is full. `/history` adds `pauses: [{t,gap,soc,req,cur,fault}]` only when there are any.
 Web and app list them under the row and shade them in the curve; the log has `PAUSE #n` / `RESUME #n`. `EVT_TES_STATE_CHANGED` `payload[2]` = 1 marks a pause: `notify_svc` sends nothing
 for it. If the wait is cancelled or given up, the record closes on that tick and one more state event goes out (FAULT if it had ended with a fault). STOP during the wait records "stopped by user".

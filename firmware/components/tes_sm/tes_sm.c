@@ -797,6 +797,9 @@ static void run_monitoring(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outpu
             enter_ending(sm, out, in->tick_ms, STOP_REASON_NORMAL); return;
         }
     }
+    if (in->slow_pause) {
+        enter_ending(sm, out, in->tick_ms, STOP_REASON_BMS); return;
+    }
     if (in->tick_ms - sm->state_start_ms > VOLTAGE_CHECK_DELAY_MS) {
         float v_limit = (float)vs->charge_voltage_limit / 10.0f;
         // 以前是「PSU 連著就用 PSU 的電壓」：只量電流的節點回報 0 V，這個判斷就永遠不成立

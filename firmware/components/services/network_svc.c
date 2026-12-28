@@ -1365,7 +1365,8 @@ static esp_err_t handle_get_history(httpd_req_t *req)
             cJSON_AddNumberToObject(o, "soc",   ps[k].soc);
             cJSON_AddNumberToObject(o, "req",   ps[k].req_01a / 10.0);
             cJSON_AddNumberToObject(o, "cur",   ps[k].cur_01a / 10.0);
-            cJSON_AddNumberToObject(o, "fault", ps[k].fault);
+            cJSON_AddNumberToObject(o, "fault", ps[k].fault & (uint8_t)~PAUSE_OWN_STOP);
+            if (ps[k].fault & PAUSE_OWN_STOP) cJSON_AddTrueToObject(o, "own");   // 充電樁自己先停的
             cJSON_AddItemToArray(pa, o);
         }
         cJSON_AddItemToArray(arr, obj);

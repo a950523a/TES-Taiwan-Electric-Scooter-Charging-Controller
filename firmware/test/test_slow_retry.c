@@ -32,7 +32,8 @@ static void charge_abort(uint16_t req, float amps, uint8_t flags)
 }
 
 // 接上真的狀態機：跟 task_tes_sm.c 一樣的順序，車子收到太大的電流 5 秒就中止
-static void with_sm(void)
+// own = false：不做「自己先停」，等車子中止（原本的行為）；own = true：車子一次降超過 10 A 就自己先停，車子不會記故障
+static void with_sm(bool own)
 {
     static tes_sm_t sm; static tes_sm_inputs_t in; static tes_sm_outputs_t out; tes_sm_config_t cfg = {0};
     memset(&in, 0, sizeof in); memset(&r, 0, sizeof r); tes_sm_init(&sm, &cfg);
@@ -46,8 +47,8 @@ static void with_sm(void)
         tes_sm_tick(&sm, &in, &out);
         slow_retry_in_t ri = { .tick_ms = in.tick_ms, .state = sm.state, .stop_reason = sm.last_stop_reason,
             .fault_source = sm.fault_source, .vehicle_fault = in.vehicle_status.fault_flags,
-            .req_01a = in.vehicle_status.charge_current_cmd, .current_a = cur, .slow_supply = true, .supply_ready = true };
-        bool was = r.pending; retry = slow_retry_tick(&r, &ri);
+            .req_01a = in.vehicle_status.charge_current_cmd, .current_a = cur, .limit_01a = own ? in.max_current_01a : 0, .slow_supply = true, .supply_ready = true };
+        bool was = r.pending; retry = slow_retry_tick(&r, &ri); in.slow_pause = r.pause;
         // 紀錄：整段算一筆，停充點另外記
         if (r.pending && !was) pauses++;
         if (sm.state == TES_STATE_CHARGING) active = true;
@@ -73,7 +74,7 @@ static void with_sm(void)
         if (!out.relay_on) cur = 0; else if (cur > target) cur -= 0.015f; else if (cur < target) cur += 0.02f;
         in.measured_current = in.psu_current = cur;
     }
-    OK(soc >= 9999); OK(aborts == 2 && sessions == 3 && pauses == 2 && records + active == 1); OK(sm.fault_source == 0 || sm.state != TES_STATE_FAULT);
+    OK(soc >= 9999); OK(aborts == (own ? 0 : 2) && sessions == 3 && pauses == 2 && records + active == 1); OK(sm.fault_source == 0 || sm.state != TES_STATE_FAULT);
 }
 
 int main(void)
@@ -123,7 +124,23 @@ int main(void)
     OK(c == 5);
     fresh(); charge_abort(330, 51, 0x09); OK(run(TES_STATE_IDLE, 1100) == 1);
     i.req_01a = 330; run(TES_STATE_CHARGING, 50); run(TES_STATE_ENDING, 100); OK(run(TES_STATE_IDLE, 3000) == 0);
-    with_sm();
+    // 自己先停：一次降超過 10 A、維持 0.3 秒、實際電流還高、而且不是我們的上限造成的
+#define STEP(from, to, lim, amps, ms) (fresh(), i.limit_01a = (lim), i.req_01a = (from), i.current_a = (amps), run(TES_STATE_CHARGING, 300), \
+        i.req_01a = (to), run(TES_STATE_CHARGING, (ms) / 10), r.pause)
+    OK(!STEP(543, 330, 580, 54, 290)); OK(STEP(543, 330, 580, 54, 320) && r.own);
+    i.stop_reason = STOP_REASON_BMS; run(TES_STATE_ENDING, 1); OK(!r.pause && r.pending && r.own && r.cap_01a == 330);
+    i.req_01a = 0; run(TES_STATE_ENDING, 400); run(TES_STATE_FINALIZE, 1); OK(run(TES_STATE_IDLE, 990) == 0 && run(TES_STATE_IDLE, 20) == 1);
+    run(TES_STATE_PRE_CHARGE, 100); i.limit_01a = 330; i.req_01a = 330; i.current_a = 33; run(TES_STATE_CHARGING, 500); OK(!r.pause && !r.own && r.cap_01a == 330);
+    OK(!STEP(543, 443, 580, 54, 3000)); OK(STEP(543, 442, 580, 54, 320));      // 剛好 10 A 不算，超過才算
+    OK(!STEP(543, 330, 330, 54, 3000)); OK(!STEP(543, 330, 339, 54, 3000));    // 使用者把上限調低，車子跟著降
+    OK(!STEP(543, 330, 580, 34, 3000)); OK(!STEP(543, 20, 580, 54, 3000)); OK(!STEP(543, 0, 580, 54, 3000));
+    fresh(); i.limit_01a = 580; i.current_a = 54;                               // 慢慢降不算；單一幀錯值不算
+    for (int q = 543; q > 300; q -= 5) { i.req_01a = (uint16_t)q; run(TES_STATE_CHARGING, 10); OK(!r.pause); }
+    fresh(); i.limit_01a = 580; i.current_a = 54; i.req_01a = 543; run(TES_STATE_CHARGING, 300);
+    i.req_01a = 330; run(TES_STATE_CHARGING, 10); i.req_01a = 543; run(TES_STATE_CHARGING, 300); OK(!r.pause);
+    fresh(); i.limit_01a = 580; i.slow_supply = false; i.current_a = 54; i.req_01a = 543; run(TES_STATE_CHARGING, 300);   // 一般電源不受影響
+    i.req_01a = 330; run(TES_STATE_CHARGING, 300); OK(!r.pause && !r.own);
+    with_sm(false); with_sm(true);
     printf("slow_retry: %d checks passed\n", n);
     return 0;
 }

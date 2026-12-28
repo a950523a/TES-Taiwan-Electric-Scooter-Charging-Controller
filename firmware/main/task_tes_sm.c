@@ -505,6 +505,7 @@ void task_tes_sm(void *arg)
             .stop_reason = s_sm.last_stop_reason, .fault_source = s_sm.fault_source,
             .vehicle_fault = inputs.vehicle_status.fault_flags,
             .req_01a = inputs.vehicle_status.charge_current_cmd, .current_a = psu.current,
+            .limit_01a = inputs.max_current_01a,
             .slow_supply = psu.slow_link && i_commandable && i_valid,
             .supply_ready = inputs.psu_connected && !psu.not_ready,
             .user_start = inputs.start_requested,
@@ -551,6 +552,7 @@ void task_tes_sm(void *arg)
         if (outputs.tx_emergency)       s_last_5f8       = outputs.emergency_5f8;
 
         inputs.start_requested       = resume_now;   // 續充：下一拍走一般的 START
+        inputs.slow_pause            = s_retry.pause; // 車子一次降太多：下一拍自己先停
         inputs.stop_requested        = false;
         inputs.fault_clear_requested = false;
         inputs.vehicle_emergency     = false; // 每 tick 重置：只反映本 tick 收到的 0x5F0 幀
@@ -742,10 +744,10 @@ void task_tes_sm(void *arg)
                 .cur_01a    = (uint16_t)(psu.current * 10.0f + 0.5f),
                 .soc        = s_last_soc,
             };
-            trace_svc_logf(s_trace_session, "PAUSE #%u SOC %u%%: supply too slow, vehicle asked %.1fA, output %.1fA",
-                           (unsigned)s_pause_n, (unsigned)s_last_soc, s_retry.cap_01a / 10.0f, psu.current);
+            trace_svc_logf(s_trace_session, "PAUSE #%u (%s) SOC %u%%: supply too slow, vehicle asked %.1fA, output %.1fA",
+                           (unsigned)s_pause_n, s_retry.own ? "charger" : "vehicle", (unsigned)s_last_soc, s_retry.cap_01a / 10.0f, psu.current);
         }
-        if (s_retry.pending && s_pause_n) s_pause[s_pause_n - 1].fault = s_retry.flags;
+        if (s_retry.pending && s_pause_n) s_pause[s_pause_n - 1].fault = s_retry.flags | (s_retry.own ? PAUSE_OWN_STOP : 0u);
         if (user_cancel) { s_end.set = true; s_end.reason = STOP_REASON_USER; s_end.fault_source = FAULT_SRC_NONE; s_end.fault_ctx_a = 0; }
 
         // 整次充電結束才結算成一筆：等續充時不算結束；取消、放棄、續充失敗時在那一拍結算
