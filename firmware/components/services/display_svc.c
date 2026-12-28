@@ -10,6 +10,7 @@
 #include "drivers/display_driver.h"
 #include "drivers/led_driver.h"
 #include "drivers/psu_driver.h"
+#include "drivers/psu_ble.h"
 #include "drivers/adc_driver.h"
 #include "tes_protocol/tes_sm.h"
 #include "services/event_bus.h"   // for EVT_BUTTON_* enum values
@@ -27,6 +28,7 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
+#include <stdatomic.h>
 
 static const char *TAG = "display_svc";
 
@@ -39,6 +41,7 @@ extern QueueHandle_t     g_btn_event_queue;
 extern volatile bool     g_screen_saver;
 extern volatile bool     g_screen_wake;
 extern volatile uint8_t  g_btn_stable;
+extern _Atomic uint32_t  g_slow_retry;   // 自動續充：低 16 位電流上限 0.1 A、16–23 位第幾次、24–31 位還有幾秒（task_tes_sm.c）
 
 // ── 語言（2026-10-17）─────────────────────────────────────────────────────────
 // OLED 可以選中文或英文（設定 oled_lang）。中文字串一律寫成 ZH("...")，字型只含這些字
@@ -337,6 +340,13 @@ static void item_label(int item, char *buf, size_t bufsz)
             else
                 snprintf(buf, bufsz, "%s%s", p,
                          pst.fail_streak > 0 ? L("TxFail", ZH("傳送失敗")) : L("Lost", ZH("失聯")));
+        } else if (cfg->psu_transport == PSU_TRANSPORT_BLE) {
+            psu_ble_info_t b = psu_ble_get();
+            const char *p = L("PSU BT: ", ZH("電源藍牙: "));
+            if (b.ready)                               snprintf(buf, bufsz, "%s%ddBm", p, (int)b.rssi);
+            else if (!cfg->ble_set)                    snprintf(buf, bufsz, "%s%s", p, L("NoPair", ZH("未配對")));
+            else if (b.state == PSU_BLE_AUTH_FAILED)   snprintf(buf, bufsz, "%s%s", p, L("BadPass", ZH("密碼錯")));
+            else                                       snprintf(buf, bufsz, "%s%s", p, L("Lost", ZH("失聯")));
         } else {
             snprintf(buf, bufsz, "%s%s", L("PSU UART: ", ZH("電源有線: ")),
                      pst.connected ? "OK" : "---");
@@ -667,6 +677,11 @@ static void fault_src_text(uint8_t src, uint16_t ctx_a, uint16_t ctx_b, const ch
             *l1 = L("PSU no output",      ZH("電源沒有輸出"));
             *l2 = L("Check outlet / PSU", ZH("檢查插座與電源")); break;
         }
+        // 0x4000 = 藍牙控制的電源 10 秒內沒連上、或設定值沒確認（主繼電器沒閉合過）
+        if (ctx_b & 0x4000u) {
+            *l1 = L("PSU not ready",      ZH("電源沒有就緒"));
+            *l2 = L("Check BT / password", ZH("檢查藍牙與電源")); break;
+        }
         *l1 = L("PSU disconnected",   ZH("電源斷線"));
         *l2 = L("Check PSU power / link", ZH("檢查電源與連線")); break;
     case FAULT_SRC_BMS_FAULT:
@@ -720,6 +735,7 @@ static void fault_detail(const tes_snapshot_t *s, char *buf, size_t bufsz)
         if (b & 0x8000u) {
             snprintf(buf, bufsz, "0A for 10s, car %.1fA", (b & 0x7FFFu) / 10.0f); break;
         }
+        if (b & 0x4000u) { snprintf(buf, bufsz, "waited 10s for the PSU"); break; }
         snprintf(buf, bufsz, "after %us of charging", (unsigned)a); break;
     case FAULT_SRC_BMS_FAULT: {
         // 0x500 byte0 的位元名稱（TES-0D-02-01 表 16）。多個同時成立時只顯示
@@ -847,6 +863,7 @@ static void render_fault(const tes_snapshot_t *snap, uint32_t now)
 // 充電完成畫面的狀態（說明見下方「充電完成畫面」）
 static uint8_t  s_done_soc;
 static uint32_t s_done_el;
+static bool     s_done_approx;
 static float    s_done_wh;
 static bool     s_done_dismissed;   // 按過鍵或顯示滿 DONE_SHOW_MS：回到一般待機畫面
 static bool     s_done_showing;     // 目前畫面是完成畫面（SETTING 短按改成「返回」）
@@ -882,6 +899,72 @@ static void draw_arrows(int y, uint32_t f)
     }
 }
 
+// ── 慢電源（藍牙控制板）的行為（2026-12-28 使用者：OLED 看不出充電器在做什麼）──────────
+// 自動停充調整電流時，狀態機走的是一般的停充流程，畫面原本是「待機中」再自己連線。
+// 續充資料由 g_slow_retry 來：cap 有值 = 這次充電還沒結束；wait 有值 = 停充、等著續充
+static float    s_run_a;            // 充電中最後的電流（停充後快照會歸零）
+static uint32_t s_wait1_ms;         // 倒數停在 1 秒的開始時間：電源還沒設定好
+
+static uint16_t resume_cap(void)  { return (uint16_t)(atomic_load(&g_slow_retry) & 0xFFFFu); }
+static uint8_t  resume_wait(void) { return (uint8_t)(atomic_load(&g_slow_retry) >> 24); }
+
+// 停充調整中、續充連線中都算；續充後的 CHARGING 用一般畫面
+static bool resume_showing(const tes_snapshot_t *snap)
+{
+    return resume_wait() != 0 ||
+           (resume_cap() != 0 && (snap->state == TES_STATE_IDLE || snap->state == TES_STATE_PARAM_EXCHANGE || snap->state == TES_STATE_PRE_CHARGE));
+}
+
+static void render_resume(const tes_snapshot_t *snap, uint32_t now)
+{
+    char buf[48], zh[48];
+    unsigned cap = (resume_cap() + 5u) / 10u, wait = resume_wait();
+    if (wait) header("ADJUSTING", ZH("暫停調整電流"));
+    else      header("RESUMING", ZH("自動續充"));
+    draw_wifi(now);
+
+    display_driver_font_medium();
+    if (wait) snprintf(buf, sizeof buf, "~%.0fA -> %uA", s_run_a, cap);
+    else      snprintf(buf, sizeof buf, "SOC:%u%%  max %uA", (unsigned)s_done_soc, cap);
+    display_driver_draw_str(0, 29, buf);
+
+    if (wait != 1) s_wait1_ms = now;
+    if (!wait) {
+        if (snap->state == TES_STATE_PRE_CHARGE) text(0, 45, EN_MEDIUM, "Closing contactors", ZH("接觸器閉合中"));
+        else                                     text(0, 45, EN_MEDIUM, "Handshake...", ZH("跟車輛連線中"));
+        return;
+    }
+    if (snap->state == TES_STATE_FAULT)     text(0, 45, EN_MEDIUM, "Vehicle stopped", ZH("車輛先停了,等待復歸"));
+    else if (snap->state != TES_STATE_IDLE) text(0, 45, EN_MEDIUM, "Stopping output", ZH("停止輸出中"));
+    else if (now - s_wait1_ms >= 1500u)     text(0, 45, EN_MEDIUM, "Waiting for PSU", ZH("等電源設定好"));
+    else {
+        snprintf(buf, sizeof buf, "Resume in %us", wait);
+        snprintf(zh, sizeof zh, "%u%s", wait, ZH("秒後自動續充"));
+        text(0, 45, EN_MEDIUM, buf, zh);
+    }
+    text(0, lang_zh() ? 61 : 60, EN_SMALL, "STOP:cancel  START:now", ZH("STOP:取消 START:馬上"));
+}
+
+// 充電中的標題：慢電源要好幾秒才跟上車子的要求，升降的時候講出來。其他電源一律「充電中」
+static const char *charging_title(const tes_snapshot_t *snap, uint32_t now, bool slow)
+{
+    static float    ref_a;
+    static uint32_t ref_ms, move_ms;
+    static int      dir;
+    if (now - ref_ms >= 1500u) {
+        bool  fresh = now - ref_ms < 3000u;      // 太久沒更新（剛開始充電、從選單回來）：先不判斷
+        float d = snap->output_current - ref_a;
+        if (fresh && (d >= 1.0f || d <= -1.0f)) { dir = d > 0 ? 1 : -1; move_ms = now; }
+        else if (now - move_ms >= 1500u) dir = 0;
+        ref_a = snap->output_current; ref_ms = now;
+    }
+    if (slow && snap->output_current < 1.0f && snap->vehicle_req_current >= 3.0f)
+        return L("PSU START", ZH("等電源出力"));
+    if (slow && dir > 0) return L("CURRENT UP", ZH("電流上升中"));
+    if (slow && dir < 0) return L("CURRENT DN", ZH("電流下降中"));
+    return state_name(snap->state);
+}
+
 static void render_status(const tes_snapshot_t *snap, uint32_t now)
 {
     char buf[48];   // UTF-8：中文一個字 3 bytes
@@ -889,8 +972,10 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     uint32_t f = anim_frame(now);
     bool charging = snap->state == TES_STATE_CHARGING;
     bool arrows   = charging && anim_on(OLED_ANIM_ARROWS);
+    bool approx   = psu_driver_get_status().approx;   // 藍牙控制板的讀值只是約略：數字前加 ~
 
-    header(state_name(snap->state), state_name(snap->state));
+    const char *title = charging ? charging_title(snap, now, approx) : state_name(snap->state);
+    header(title, title);
     draw_wifi(now);
     if (charging && anim_on(OLED_ANIM_BATTERY)) draw_battery(snap->soc, f);
 
@@ -908,16 +993,16 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     } else if (cfg->stop_mode == STOP_MODE_ENERGY) {
         // kWh 模式：行 3 = 已充入/目標 kWh。SOC 放不下，網頁與 App 看得到。
         // 沒接 PSU 時電量是用最大電流設定值估的，前面加 ~（可能提早停）
-        snprintf(buf, sizeof(buf), "%.1fV  %.1fA", snap->output_voltage, snap->output_current);
+        snprintf(buf, sizeof(buf), "%.1fV %s%.1fA", snap->output_voltage, approx ? "~" : " ", snap->output_current);
         display_driver_draw_str(0, 28, buf);
         float kwh = snap->energy_wh / 1000.0f;
         snprintf(buf, sizeof(buf), kwh < 10.0f ? "%s%.2f/%u.%ukWh" : "%s%.1f/%u.%ukWh",
-                 snap->psu_connected ? "" : "~", kwh,
+                 snap->psu_connected && !approx ? "" : "~", kwh,
                  cfg->stop_energy_wh / 1000, (cfg->stop_energy_wh % 1000) / 100);
         display_driver_draw_str(0, y3, buf);
     } else if (cfg->stop_mode == STOP_MODE_TIMER) {
         // Timer 模式：行 3 = SOC + 已充/目標時間
-        snprintf(buf, sizeof(buf), "%.1fV  %.1fA", snap->output_voltage, snap->output_current);
+        snprintf(buf, sizeof(buf), "%.1fV %s%.1fA", snap->output_voltage, approx ? "~" : " ", snap->output_current);
         display_driver_draw_str(0, 28, buf);
         snprintf(buf, sizeof(buf), "SOC:%d%%", snap->soc);
         display_driver_draw_str(0, y3, buf);
@@ -926,7 +1011,7 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
         display_driver_draw_str(60, y3, buf);
     } else {
         // SOC 模式：行 3 = SOC 現在/目標 + 剩餘時間
-        snprintf(buf, sizeof(buf), "%.1fV  %.1fA", snap->output_voltage, snap->output_current);
+        snprintf(buf, sizeof(buf), "%.1fV %s%.1fA", snap->output_voltage, approx ? "~" : " ", snap->output_current);
         display_driver_draw_str(0, 28, buf);
         snprintf(buf, sizeof(buf), "SOC:%d/%d%%", snap->soc, (int)snap->target_soc);
         display_driver_draw_str(0, y3, buf);
@@ -1027,7 +1112,8 @@ static void render_done(uint32_t now)
     display_driver_draw_str(46, 30, buf);
     display_driver_font_small();
     uint32_t m = (s_done_el + 30) / 60;
-    snprintf(buf, sizeof(buf), "%luh%02lum %.2fkWh", (unsigned long)(m / 60), (unsigned long)(m % 60),
+    snprintf(buf, sizeof(buf), "%luh%02lum %s%.2fkWh", (unsigned long)(m / 60), (unsigned long)(m % 60),
+             s_done_approx ? "~" : "",
              s_done_wh / 1000.0f);
     display_driver_draw_str(46, 42, buf);
     if (lang_zh()) {
@@ -1488,7 +1574,11 @@ void display_svc_tick(void)
     // 舊版在這裡重算一次，但用的是 snap.charge_complete —— 那個旗標在使用者
     // 手動停止時也會被設起（它同時是 auto_start 的重入防護），導致中途停止
     // 也亮「充電完成」綠燈。tes_sm_get_snapshot() 已依 stop_reason 判斷。
-    led_state_t led = (snap.state == TES_STATE_FAULT || snap.state == TES_STATE_EMERGENCY)
+    //
+    // 自動停充、等著續充：這次充電還沒結束，燈照「充電中」
+    bool resuming = resume_showing(&snap);
+    if (resuming) snap.led_state = LED_STATE_CHARGING;
+    led_state_t led = (!resuming && (snap.state == TES_STATE_FAULT || snap.state == TES_STATE_EMERGENCY))
                       ? LED_STATE_FAULT
                       : snap.led_state;
     led_driver_set_state(led);
@@ -1497,7 +1587,7 @@ void display_svc_tick(void)
     led_driver_set_beacon_enable(cfg->beacon_unlocked);
     led_driver_set_beacon_soc(snap.soc);
     // ESP-NOW 配對但失連 → STANDBY 下紅燈每秒短閃（亮 0.1 s）
-    led_driver_set_psu_warn(cfg->psu_transport == PSU_TRANSPORT_ESPNOW
+    led_driver_set_psu_warn(cfg->psu_transport != PSU_TRANSPORT_UART
                             && psu_driver_has_peer()
                             && !psu_driver_get_status().connected);
     led_driver_tick();
@@ -1521,8 +1611,10 @@ void display_svc_tick(void)
     // SOC 在 ENDING 也記（2026-12-10）：SOC 到目標的那一拍狀態機就進 ENDING，只記 CHARGING 會少 1%（充到 100 顯示 99）
     if ((snap.state == TES_STATE_CHARGING || snap.state == TES_STATE_ENDING) && snap.soc != 0) s_done_soc = snap.soc;
     if (snap.state == TES_STATE_CHARGING) {
+        s_run_a    = snap.output_current;
         s_done_el  = snap.elapsed_seconds;
         if (snap.energy_wh > 0.0f) s_done_wh = snap.energy_wh;
+        s_done_approx = psu_driver_get_status().approx;
         s_done_dismissed = false;
     }
     bool done = done_active(&snap);
@@ -1576,7 +1668,8 @@ void display_svc_tick(void)
             uint32_t k = (now / 60000u) % 4u;
             display_driver_set_offset(ox[k], oy[k]);
         }
-        if (fault_showing(&snap)) render_fault(&snap, now);
+        if (resuming)                 render_resume(&snap, now);
+        else if (fault_showing(&snap)) render_fault(&snap, now);
         else if (done)            render_done(now);
         else                      render_status(&snap, now);
         display_driver_set_offset(0, 0);

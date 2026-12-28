@@ -48,9 +48,16 @@ typedef struct {
     bool        sched_stop_en;        // 自動結束開關
     uint16_t    sched_stop_min;       // 結束時間，分鐘數 from midnight 0-1439
     bool        auto_start;           // Beta: VP 常通 + CAN/CP 邊緣自動觸發充電
-    uint8_t     psu_transport;        // 0=UART, 1=ESP-NOW
+    uint8_t     psu_transport;        // 0=UART, 1=ESP-NOW, 2=藍牙控制板
     uint8_t     psu_peer_mac[6];      // ESP-NOW peer MAC (PSU 的 MAC 地址)
     bool        psu_paired;           // 已完成 ESP-NOW 配對
+    // 藍牙控制板（2026-12-26）。密碼不在這裡（這個結構會送去 GET /config）
+    bool        ble_set;              // 已選好裝置
+    uint8_t     ble_addr[7];
+    char        ble_name[24];
+    bool        ble_own12v;           // 控制器的 12 V 不是從這台電源來：才准關閉電源輸出。預設 false
+    uint16_t    ble_outlet_da;        // 電源插的插座電流上限 0.1 A，0 = 不限。預設 15 A
+    bool        ble_control;          // 充電流程可以設定它的電壓電流。預設 false
     // ── OLED 顯示（2026-10-17）────────────────────────────────────────────
     uint8_t     oled_lang;            // OLED_LANG_ZH / OLED_LANG_EN
     uint8_t     oled_anim;            // 充電中動畫：OLED_ANIM_*
@@ -106,6 +113,12 @@ esp_err_t config_svc_set_oled          (uint8_t lang, uint8_t anim, uint8_t ss_m
 
 // ESP-NOW 配對的長期金鑰（32 B）。刻意不放進 charger_config_t：那個結構會整包
 // 被 GET /config 送出去，金鑰是秘密。沒有金鑰（從未配對、或舊版只存了 MAC）回傳 false。
+void      config_svc_get_ble_pass      (char out[33]);
+// addr_7 = NULL：忘記裝置。兩種情況都會把 ble_control 關掉
+esp_err_t config_svc_set_ble           (const uint8_t *addr_7, const char *name, const char *pass);
+esp_err_t config_svc_set_ble_control   (bool on);
+esp_err_t config_svc_set_ble_outlet    (uint16_t da);
+esp_err_t config_svc_set_ble_own12v    (bool on);
 bool      config_svc_get_psu_ltk       (uint8_t ltk_32[32]);
 // 配對完成：MAC 與金鑰一起寫入，transport 設為 ESP-NOW
 esp_err_t config_svc_set_psu_pairing   (const uint8_t peer_mac_6[6], const uint8_t ltk_32[32]);

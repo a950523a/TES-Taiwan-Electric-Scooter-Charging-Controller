@@ -25,6 +25,7 @@ typedef struct {
     uint16_t caps;        // PSU_CAP_*
     uint16_t v_max_cv;    // 0.01 V，0 = 節點沒說
     uint16_t i_max_ca;    // 0.01 A，0 = 節點沒說
+    uint16_t set_v_01v;   // 藍牙控制時讀回的設定電壓（0.1 V）；0 = 沒有。Auto Volt 用它，不用 ADC
     uint16_t fw_ver;
 
     // ── 節點身分 INF（2026-10-28；節點在 CAP 後面送，舊節點不送 → info_known 一直是 false；斷線時清除）
@@ -64,6 +65,12 @@ typedef struct {
     uint16_t pmax_w;          // 0 = 不知道 → 不限（照舊）
     uint16_t ac_ilim_da;      // AC 端電流上限，0.1 A，0 = 不限／不知道
     uint8_t  ac_src;          // psu_ac_src_t：插座設定、AC 樁 pilot…
+
+    // ── 藍牙控制板（2026-12-26；其他連線方式一律 false）──────────────────────
+    bool     monitor_only;    // 只看不控制：狀態機當作沒有可依賴的電源（斷線不停充），但電流照用
+    bool     slow_link;       // 讀值 1 秒一筆、斷線後會繼續輸出：狀態機的時間要放長
+    bool     approx;          // 讀值是實際量到的，但不夠準（改裝電源）：畫面上它的讀值與算出來的結果都標「約略」
+    bool     not_ready;       // 要靠它控制，但還沒連上或設定值還沒確認：不能閉合主繼電器
 } psu_status_t;
 
 // 配對進度，給 OLED 與網頁顯示（值見 psu_link/psu_pair.h）
@@ -81,6 +88,7 @@ typedef struct {
 typedef enum {
     PSU_TRANSPORT_UART   = 0,   // 有線 UART（預設）
     PSU_TRANSPORT_ESPNOW = 1,   // 無線 ESP-NOW
+    PSU_TRANSPORT_BLE    = 2,   // 藍牙連電源控制板（psu_ble.h）
 } psu_transport_t;
 
 // 配對完成時的回呼：peer_mac 為 PSU 的 MAC，ltk 為配對算出的長期金鑰（32 B）。
@@ -136,7 +144,12 @@ bool psu_driver_pair_wants_buttons(void);
 
 psu_pair_info_t psu_driver_pair_info(void);
 
-// ESP-NOW 專用：是否已有已配對的 peer（transport=UART 時永遠回傳 false）
+// 藍牙：開機時選了這種連線方式就呼叫（取代 psu_driver_set_transport）。addr_7 = NULL 表示還沒選裝置
+esp_err_t psu_driver_start_ble(const uint8_t *addr_7, const char *password, bool control);
+void      psu_driver_set_ble_control(bool on);
+void      psu_driver_set_ble_outlet (uint16_t da);   // 插座電流上限 0.1 A，0 = 不限；啟動前後都可以呼叫
+
+// 無線（ESP-NOW、藍牙）專用：是否已有已配對／選好的裝置（transport=UART 時永遠回傳 false）
 bool psu_driver_has_peer(void);
 
 // ── 轉傳節點韌體更新（PSU-Link psu_fw，2026-10-28）──────────────────────────────

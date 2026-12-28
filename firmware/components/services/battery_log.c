@@ -290,11 +290,12 @@ void battery_log_tick(uint32_t now_ms, bool charging, uint8_t soc, float volt, f
     if (!had && s_acc.id[0]) set_cur(s_acc.id);
 }
 
-void battery_log_session_end(uint32_t session_id)
+void battery_log_session_end(uint32_t session_id, bool approx)
 {
     batt_rec_t r;
     if (!batt_acc_finish(&s_acc, &r)) return;
     r.session_id = session_id;
+    if (approx) r.flags |= BATT_F_APPROX;
     taskENTER_CRITICAL(&s_mux);
     s_done.ready = true;
     memcpy(s_done.id, s_acc.id, BATT_ID_LEN);

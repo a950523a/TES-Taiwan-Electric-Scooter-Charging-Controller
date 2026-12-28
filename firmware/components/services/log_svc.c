@@ -13,6 +13,7 @@
 #define NVS_NS     "tes_hist"
 #define NVS_KEY    "log"
 #define NVS_ENERGY "energy"
+#define NVS_PAUSES "pauses"
 #define NVS_EFF    "eff"
 #define NVS_PRICE  "price"
 #define LOG_MAX    20
@@ -88,6 +89,10 @@ static uint8_t           s_pending_n;
 static uint8_t           s_eff   = 90;
 static uint16_t          s_price = 0;
 static SemaphoreHandle_t s_lock;
+static pause_book_t      s_pauses;          // s_lock 保護
+static charge_pause_t    s_new_pause[PAUSE_MAX];   // s_mux 保護：交給 task_log
+static uint8_t           s_new_pause_n;
+static portMUX_TYPE      s_mux = portMUX_INITIALIZER_UNLOCKED;
 
 #define LOCK()   xSemaphoreTake(s_lock, portMAX_DELAY)
 #define UNLOCK() xSemaphoreGive(s_lock)
@@ -158,6 +163,10 @@ esp_err_t log_svc_init(void)
         }
     }
 
+    len = sizeof(s_pauses);
+    if (hal_nvs_get_blob(NVS_NS, NVS_PAUSES, &s_pauses, &len) != ESP_OK || !pause_book_valid(&s_pauses, len))
+        memset(&s_pauses, 0, sizeof(s_pauses));
+
     uint32_t v;
     if (hal_nvs_get_u32(NVS_NS, NVS_EFF, &v) == ESP_OK && v >= 50 && v <= 100) s_eff = (uint8_t)v;
     if (hal_nvs_get_u32(NVS_NS, NVS_PRICE, &v) == ESP_OK && v <= 2000) s_price = (uint16_t)v;
@@ -175,6 +184,39 @@ uint8_t log_svc_get_history(charge_record_t *buf, uint8_t max)
     }
     UNLOCK();
     return n;
+}
+
+void log_svc_set_pauses(const charge_pause_t *p, uint8_t n)
+{
+    if (n > PAUSE_MAX) n = PAUSE_MAX;
+    taskENTER_CRITICAL(&s_mux);
+    memcpy(s_new_pause, p, n * sizeof *p);
+    s_new_pause_n = n;
+    taskEXIT_CRITICAL(&s_mux);
+}
+
+uint8_t log_svc_get_pauses(uint32_t session_id, charge_pause_t out[PAUSE_MAX])
+{
+    LOCK();
+    uint8_t n = pause_book_get(&s_pauses, session_id, out);
+    UNLOCK();
+    return n;
+}
+
+static void save_pauses(void)
+{
+    charge_pause_t p[PAUSE_MAX];
+    taskENTER_CRITICAL(&s_mux);
+    uint8_t n = s_new_pause_n;
+    memcpy(p, s_new_pause, sizeof p);
+    s_new_pause_n = 0;
+    taskEXIT_CRITICAL(&s_mux);
+    if (!n) return;
+    LOCK();
+    pause_book_add(&s_pauses, p, n);
+    esp_err_t err = hal_nvs_set_blob(NVS_NS, NVS_PAUSES, &s_pauses, pause_book_len(&s_pauses));
+    UNLOCK();
+    if (err != ESP_OK) ESP_LOGW(TAG, "NVS write failed: %s", esp_err_to_name(err));
 }
 
 void log_svc_get_energy(energy_book_t *out)
@@ -220,9 +262,9 @@ static void save_session(const session_event_t *ev)
     }
     if (ev->rec.start_epoch) {
         energy_book_add(&s_energy, ev->rec.start_epoch, ev->rec.s.energy_wh, ev->rec.ah,
-                        ev->rec.s.energy_estimated);
+                        ev->rec.s.energy_estimated == 1, ev->rec.s.energy_estimated == 2);
     } else {
-        energy_book_add(&s_energy, 0, 0.0f, -1.0f, false);   // undated++，對到時再扣回來
+        energy_book_add(&s_energy, 0, 0.0f, -1.0f, false, false);   // undated++，對到時再扣回來
         for (int i = 0; i < s_pending_n; i++) {
             if (gone && s_pending[i].session_id == gone) s_pending[i--] = s_pending[--s_pending_n];
         }
@@ -254,7 +296,8 @@ static void backfill_pending(void)
                 r->start_epoch = epoch;
                 battery_log_set_epoch(r->s.session_id, epoch);
                 if (s_energy.undated) s_energy.undated--;
-                energy_book_add(&s_energy, epoch, r->s.energy_wh, r->ah, r->s.energy_estimated);
+                energy_book_add(&s_energy, epoch, r->s.energy_wh, r->ah, r->s.energy_estimated == 1,
+                                r->s.energy_estimated == 2);
                 dated++;
                 break;
             }
@@ -286,6 +329,7 @@ void task_log(void *arg)
 
         session_event_t ev;
         memcpy(&ev, evt.payload, sizeof ev);
+        save_pauses();
         save_session(&ev);
         battery_log_save(ev.rec.start_epoch);
         ESP_LOGI(TAG, "saved: %us %.2fWh %.2fAh SOC%d->%d reason=%d start=%lu",

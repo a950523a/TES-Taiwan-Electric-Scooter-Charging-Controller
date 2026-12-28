@@ -1,5 +1,6 @@
 #include "drivers/psu_driver.h"
 #include "drivers/netlog.h"
+#include "drivers/psu_ble.h"
 #include "hal/hal_uart.h"
 #include "psu_link/psu_pair.h"
 #include "psu_link/psu_sess.h"
@@ -126,6 +127,7 @@ static void link_down(void)
         ESP_LOGW(TAG, "node update: link lost");
     }
     s_status.pwr_known  = false;
+    s_status.approx     = false;
     s_status.pmax_w     = 0;
     s_status.mode       = PSU_MODE_UNKNOWN;
     s_status.flags      = 0;
@@ -466,6 +468,77 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info,
     xQueueSend(s_espnow_rx_q, &item, 0);
 }
 
+// ── 藍牙控制板 ────────────────────────────────────────────────────────────────
+//
+// 不走 PSU-Link：psu_ble.c 自己管連線與讀值新鮮度，這裡只把結果翻成 psu_status_t。
+// control 關著（預設）時只報讀值：狀態機看到的是「沒有可依賴的電源」，跟旋鈕電源一樣，
+// 只是電流變成實測。打開後才宣告可以設定，而且一定要連著、設定值確認過才准閉合主繼電器。
+
+static volatile bool s_ble_control;
+static volatile uint16_t s_ble_outlet_da = 150;
+
+static void poll_ble(void)
+{
+    psu_ble_info_t i = psu_ble_get();
+    if (i.ready != s_status.connected) {
+        ESP_LOGI(TAG, "BLE supply %s", i.ready ? "ready" : "lost");
+        netlog_add(i.ready ? NETLOG_PSU_UP : NETLOG_PSU_DOWN, 3, i.err);
+    }
+    bool ctl = s_ble_control;
+    if (!i.ready) {
+        if (s_status.connected) link_down();
+    }
+    taskENTER_CRITICAL(&s_status_mux);
+    s_status.connected    = i.ready;
+    s_status.monitor_only = !ctl;
+    s_status.slow_link    = ctl;
+    s_status.approx       = i.ready;
+    s_status.not_ready    = ctl && !(i.ready && i.target_ok && !ccb_output_off(i.d.board_state));   // 輸出關著也不能閉合
+    s_status.rssi         = i.rssi;
+    // 測試中或還沒確認的設定值不算；輸出關著也不算
+    s_status.set_v_01v    = ctl && i.ready && i.target_ok && !i.testing && i.d.settings_known && !ccb_output_off(i.d.board_state)
+                            ? (uint16_t)((i.d.set_v_cv + 5u) / 10u) : 0;
+    if (i.ready) {
+        s_status.voltage    = i.d.v > 0.0f ? i.d.v : 0.0f;
+        s_status.current    = i.d.a;
+        s_status.flags      = PSU_ST_V_VALID | PSU_ST_I_VALID;
+        s_status.caps_known = true;
+        s_status.node_type  = ctl ? PSU_NODE_RECTIFIER : PSU_NODE_METER;
+        s_status.caps       = PSU_CAP_REPORT_V | PSU_CAP_REPORT_I | (ctl ? PSU_CAP_SET_V | PSU_CAP_SET_I : 0);
+        s_status.fw_ver     = i.d.fw_x100;
+        s_status.v_max_cv   = i.d.v_max_cv;
+        // 控制時 = 控制板自己回報的最大電流（0 = 沒說，只看下面的功率）；只看時不知道旋鈕開多少，不限
+        s_status.i_max_ca   = ctl ? i.d.i_max_ca : 0;
+        // 控制板只回報 AC 電壓，可用功率由我們算；只看時電流是使用者在控制板上設的，不收
+        uint16_t outlet = s_ble_outlet_da;
+        s_status.pwr_known  = ctl;
+        s_status.ac_vac_dv  = (uint16_t)(i.d.in_v > 0.0f ? i.d.in_v * 10.0f + 0.5f : 0.0f);
+        s_status.ac_ilim_da = outlet;
+        s_status.pmax_w     = ccb_power_w(i.d.in_v, outlet, i.d.p_limit_w);
+        s_status.ac_src     = PSU_AC_SRC_OUTLET;
+    }
+    taskEXIT_CRITICAL(&s_status_mux);
+    if (i.ready) {
+        s_last_st_ticks = s_poll_ticks;
+        s_have_st = true;
+    }
+}
+
+esp_err_t psu_driver_start_ble(const uint8_t *addr_7, const char *password, bool control)
+{
+    s_ble_control = control;
+    s_transport   = PSU_TRANSPORT_BLE;     // 啟動失敗也停在藍牙：control 開著時 not_ready 會擋住充電
+    return psu_ble_start(addr_7, password, control);
+}
+
+void psu_driver_set_ble_outlet(uint16_t da) { s_ble_outlet_da = da; }
+
+void psu_driver_set_ble_control(bool on)
+{
+    s_ble_control = on;
+    psu_ble_set_control(on);
+}
+
 // ── Transport-specific poll ───────────────────────────────────────────────────
 
 static void poll_uart(void)
@@ -651,6 +724,7 @@ esp_err_t psu_driver_init(void)
 esp_err_t psu_driver_set_transport(psu_transport_t t, const uint8_t *peer_mac_6,
                                    const uint8_t *ltk_32)
 {
+    psu_ble_release();                     // 不用藍牙：把它保留的內部記憶體還給系統
     if (t != PSU_TRANSPORT_ESPNOW) {
         s_transport = PSU_TRANSPORT_UART;
         return ESP_OK;
@@ -744,6 +818,7 @@ void psu_driver_pair_user(bool accept)
 
 bool psu_driver_has_peer(void)
 {
+    if (s_transport == PSU_TRANSPORT_BLE) return psu_ble_get().state != PSU_BLE_IDLE;   // 執行中可以換裝置
     return s_transport == PSU_TRANSPORT_ESPNOW && s_has_peer;
 }
 
@@ -803,6 +878,10 @@ void psu_driver_poll(void)
 {
     s_poll_ticks++;
 
+    if (s_transport == PSU_TRANSPORT_BLE) {
+        poll_ble();                        // 逾時、能力、設定都由 psu_ble 管，下面是 PSU-Link 的
+        return;
+    }
     if (s_transport == PSU_TRANSPORT_ESPNOW) {
         poll_espnow();
     } else {
@@ -917,6 +996,7 @@ static void send_set(bool has_v, float v, bool has_i, float a)
 
 void psu_driver_set_voltage(float v)
 {
+    if (s_transport == PSU_TRANSPORT_BLE) { psu_ble_set_voltage(v); return; }   // 斷線中也要收：重新連上後照最後的目標設定
     if (!psu_driver_can_set_voltage()) return;
     if (!set_due(v, &s_cached_v, &s_last_v_tx_tick)) return;
     send_set(true, v, false, 0.f);
@@ -924,6 +1004,7 @@ void psu_driver_set_voltage(float v)
 
 void psu_driver_set_current(float a)
 {
+    if (s_transport == PSU_TRANSPORT_BLE) { psu_ble_set_current(a); return; }
     if (!psu_driver_can_set_current()) return;
     if (!set_due(a, &s_cached_a, &s_last_a_tx_tick)) return;
     send_set(false, 0.f, true, a);

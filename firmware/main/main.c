@@ -343,15 +343,24 @@ void app_main(void)
         uint8_t ltk[32];
         bool have_ltk = config_svc_get_psu_ltk(ltk);
         psu_driver_set_pair_callback(on_psu_paired);
-        esp_err_t r = psu_driver_set_transport(
-            (psu_transport_t)cfg->psu_transport,
-            cfg->psu_paired ? cfg->psu_peer_mac : NULL,
-            have_ltk ? ltk : NULL
-        );
+        esp_err_t r;
+        if (cfg->psu_transport == PSU_TRANSPORT_BLE) {
+            char pass[33];
+            config_svc_get_ble_pass(pass);
+            psu_driver_set_ble_outlet(cfg->ble_outlet_da);
+            r = psu_driver_start_ble(cfg->ble_set ? cfg->ble_addr : NULL, pass, cfg->ble_control);
+            memset(pass, 0, sizeof pass);
+        } else {
+            r = psu_driver_set_transport(
+                (psu_transport_t)cfg->psu_transport,
+                cfg->psu_paired ? cfg->psu_peer_mac : NULL,
+                have_ltk ? ltk : NULL
+            );
+        }
         memset(ltk, 0, sizeof ltk);
         if (r != ESP_OK) {
-            ESP_LOGE(TAG, "PSU transport init failed: %s — falling back to UART",
-                     esp_err_to_name(r));
+            ESP_LOGE(TAG, "PSU transport %u init failed: %s",
+                     cfg->psu_transport, esp_err_to_name(r));
         }
     }
 

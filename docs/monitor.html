@@ -323,8 +323,9 @@ function updateDisplay(d){
   badge.className=SC[state]||'badge s-idle';
 
   document.getElementById('v').textContent=(d.voltage??0).toFixed(1)+' V';
-  document.getElementById('a').textContent=(d.current??0).toFixed(1)+' A';
-  const est=d.psu_connected?'':'<span style="color:#555;font-size:.75em"> (預估)</span>';
+    const apx=d.psu_approx?'<span style="color:#555;font-size:.75em"> (約略)</span>':'';
+  const est=d.psu_connected?apx:'<span style="color:#555;font-size:.75em"> (預估)</span>';
+  document.getElementById('a').innerHTML=(d.current??0).toFixed(1)+' A'+apx;
   document.getElementById('pw').innerHTML=(d.power_w??0).toFixed(1)+' W'+est;
   // 電量停止模式（韌體 2026-10-17 起 MQTT 狀態帶 stop_mode／stop_energy）：已充入 / 目標 kWh
   document.getElementById('ewh').innerHTML=d.stop_mode===3

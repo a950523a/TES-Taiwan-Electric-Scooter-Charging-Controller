@@ -38,6 +38,17 @@
 // FAULT_SRC_PSU_LOST 的 ctx_b 標記：有這個位元 = 節點還連著，但電源沒有輸出；低 15 位是當時車端請求（0.1 A）。
 // 沒有這個位元（ctx_b = 0）= 和節點失去連線
 #define PSU_LOST_NO_OUTPUT   0x8000u
+// 閉合主繼電器前等不到電源就緒（藍牙控制板沒連上，或設定值讀不回來）
+#define PSU_LOST_NOT_READY   0x4000u
+#define PSU_READY_WAIT_MS   10000u
+// 反應慢的電源（in->psu_slow_link，2026-12-26）：讀值 1 秒一筆、寫入要讀回，時間都要放長。
+#define OC_SLOW_MARGIN_01A     20u
+#define OC_SLOW_MS           6000u
+// 控制板每秒只降約 1 A，大幅降電流（10 → 3 A）6 秒降不完。電流還在降就繼續等，最久 OC_SLOW_MAX_MS；
+// OC_SLOW_STALL_MS 內沒再降 0.3 A 就算停住（2026-12-26 使用者同意）
+#define OC_SLOW_STALL_MS     2500u
+#define OC_SLOW_MAX_MS      20000u
+#define OC_SLOW_STEP_01A        3u
 
 // ─── 私有函數原型 ──────────────────────────────────────────────────────────────
 
@@ -71,6 +82,12 @@ static uint8_t rated_power_50w(uint16_t v_01v, uint16_t i_01a)
 }
 
 // ─── 公開 API ─────────────────────────────────────────────────────────────────
+
+// 握手期間先設的小電流：最多 5 A，也不能超過使用者設的上限（設 3 A 時不能從 5 A 開始）
+static float start_current(const tes_sm_inputs_t *in)
+{
+    return (float)(in->max_current_01a < 50u ? in->max_current_01a : 50u) / 10.0f;
+}
 
 void tes_sm_init(tes_sm_t *sm, const tes_sm_config_t *cfg)
 {
@@ -208,7 +225,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
             sm->state          = TES_STATE_PARAM_EXCHANGE;
             sm->state_start_ms = in->tick_ms;
             out->set_psu_current    = true;
-            out->psu_current_target = 5.0f;
+            out->psu_current_target = start_current(in);
             break;
         }
 
@@ -227,7 +244,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
                 sm->state          = TES_STATE_PARAM_EXCHANGE;
                 sm->state_start_ms = in->tick_ms;
                 out->set_psu_current    = true;
-                out->psu_current_target = 5.0f;
+                out->psu_current_target = start_current(in);
             }
         }
         break;
@@ -300,6 +317,11 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
 
         switch (sm->precharge_step) {
         case PRECHARGE_STEP_INIT:
+            if (in->psu_not_ready) {
+                if (in->tick_ms - sm->state_start_ms > PSU_READY_WAIT_MS)
+                    enter_fault(sm, out, in->tick_ms, FAULT_SRC_PSU_LOST, 0, PSU_LOST_NOT_READY);
+                break;
+            }
             out->coupler_lock = true;
             sm->status_508.status_flags &= ~C508_ST_STOP_CONTROL;
             sm->status_508.status_flags |=  C508_ST_COUPLER_LOCKED;
@@ -321,7 +343,11 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
             break;
 
         case PRECHARGE_STEP_RELAY_DELAY:
-            if (in->tick_ms - sm->relay_delay_start_ms >= 250u) {
+            if (in->psu_not_ready) {
+                // 上一關過了之後才掉線或改了設定值：車端接觸器已閉合，但我們不把狀態不明的電源接上去
+                if (in->tick_ms - sm->relay_delay_start_ms > PSU_READY_WAIT_MS)
+                    enter_fault(sm, out, in->tick_ms, FAULT_SRC_PSU_LOST, 0, PSU_LOST_NOT_READY);
+            } else if (in->tick_ms - sm->relay_delay_start_ms >= 250u) {
                 out->relay_on           = true;
                 sm->status_508.status_flags |= C508_ST_CHARGING;
                 out->tx_charger_status  = true;
@@ -335,6 +361,7 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
             sm->state                 = TES_STATE_CHARGING;
             sm->oc_hard_since         = 0;
             sm->no_current_since      = 0;
+            sm->oc_slow_since         = 0;
             sm->state_start_ms        = in->tick_ms;
             sm->timer_running         = true;
             sm->elapsed_seconds       = 0;
@@ -377,6 +404,11 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
         break;
 
     case TES_STATE_ENDING: {
+        // 充到 100% 時車子會自己收回許可，和 SOC 變成 100% 幾乎同時（2026-12-28 實車）：算充電完成。
+        // 在這裡判斷，SOC 晚幾幀才到也接得到；車子有報故障、姿勢不對就維持「車輛停止」。只改記錄的原因
+        if (sm->permit_withdrawn && sm->last_stop_reason == STOP_REASON_BMS && sm->soc >= 100u &&
+            in->vehicle_status.fault_flags == 0 && !(in->vehicle_status.status_flags & V500_ST_POSTURE_NG))
+            sm->last_stop_reason = STOP_REASON_NORMAL;
         if (in->psu_connected) {
             out->set_psu_current    = true;
             out->psu_current_target = 0.0f;
@@ -384,13 +416,14 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
         // 主繼電器等電流降下來才斷（2026-11-09）：原本進 ENDING 的同一拍就把電源設 0 A 又斷繼電器，
         // 電源還沒降下來觸點就分開 —— 每次結束都帶載斷開、燒觸點。現在電源可命令時先等實測電流
         // ≤ ENDING_RELAY_I_A，最多 ENDING_RELAY_WAIT_MS；斷了就不再閉合。旋鈕電源（沒有連線或不能命令）
-        // 等了也不會降，照舊立刻斷
+        // 等了也不會降，照舊立刻斷。
+        // 反應慢的電源（psu_slow_link）也立刻斷（使用者 2026-12-28）：它約 2 秒後才開始降，車子約 0.7 秒就斷開
+        // 自己的接觸器，等下去就變成車子先帶載斷開。順序固定是我們先斷、車子後斷，磨損留在我們這邊
         const bool relay_was_open = sm->ending_relay_open;   // 本 tick 之前就斷了（見下面 CAN 中斷的結束條件）
         {
             float i_now = in->current_measured ? in->measured_current : in->psu_current;
-            bool  hold  = !sm->ending_relay_open && in->psu_connected && in->psu_commandable &&
-                          i_now > ENDING_RELAY_I_A &&
-                          in->tick_ms - sm->state_start_ms < ENDING_RELAY_WAIT_MS;
+            bool  hold  = !sm->ending_relay_open && in->psu_connected && in->psu_commandable && !in->psu_slow_link &&
+                          i_now > ENDING_RELAY_I_A && in->tick_ms - sm->state_start_ms < ENDING_RELAY_WAIT_MS;
             out->relay_on = hold;
             if (!hold) sm->ending_relay_open = true;
         }
@@ -594,8 +627,11 @@ static bool check_battery_compatibility(tes_sm_t *sm, const tes_sm_inputs_t *in)
 }
 
 // 輸出電壓：PSU 回報了有效電壓就用它，否則用自己的 ADC（只量電流的量測節點、PSU 待機時都是 0）
+// 反應慢的電源（藍牙，一秒一筆）改用自己的 ADC：2026-12-26 實車上，開充 1 秒時讀值還是空載的 100.7 V，
+// 超過車輛的 100.0 V 就誤判「電壓達到」而停
 static float output_voltage(const tes_sm_inputs_t *in)
 {
+    if (in->psu_slow_link && in->measured_voltage > 0.0f) return in->measured_voltage;
     return (in->psu_connected && in->psu_voltage > 0.0f) ? in->psu_voltage : in->measured_voltage;
 }
 
@@ -620,8 +656,34 @@ static uint16_t reported_current_01a(const tes_sm_t *sm, const tes_sm_inputs_t *
 // 只能停機）。實測超過車端請求不停 —— 由車端自己判斷。
 // 最大電流已經被電源的額定收過（量測節點 15 A），所以上限就是 min(設定, 15 A) + 1.5 A。
 // 回傳 true = 已進入 FAULT；fault_ctx_b 記車端當時的請求，只給顯示用
+//
+// 反應慢的可命令電源（psu_slow_link）例外：命令可能沒送到，別的手機也可能改它的設定，不能只靠
+// 「我們設多少就是多少」。這裡要跟車端請求比，因為車子降請求時電源沒跟著降，正是要抓的情況
 static bool check_over_current(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
 {
+    if (in->psu_slow_link && in->psu_commandable && in->current_measured) {
+        uint32_t t   = in->tick_ms;
+        uint16_t lim = in->vehicle_status.charge_current_cmd;
+        if (lim > sm->cfg.max_current_01a) lim = sm->cfg.max_current_01a;
+        uint16_t i = measured_01a(in);
+        if (i <= (uint32_t)lim + OC_SLOW_MARGIN_01A) {
+            sm->oc_slow_since = 0;
+        } else if (sm->oc_slow_since == 0) {
+            sm->oc_slow_since  = t ? t : 1u;
+            sm->oc_slow_min    = i;
+            sm->oc_slow_min_ms = t;
+        } else if (i + OC_SLOW_STEP_01A <= sm->oc_slow_min) {
+            sm->oc_slow_min    = i;
+            sm->oc_slow_min_ms = t;
+        }
+        if (sm->oc_slow_since && t - sm->oc_slow_since >= OC_SLOW_MS &&
+            (t - sm->oc_slow_min_ms >= OC_SLOW_STALL_MS || t - sm->oc_slow_since >= OC_SLOW_MAX_MS)) {
+            enter_fault(sm, out, t, FAULT_SRC_OVER_CURRENT, i, in->vehicle_status.charge_current_cmd);
+            return true;
+        }
+    } else {
+        sm->oc_slow_since = 0;
+    }
     if (!in->current_measured || in->psu_commandable) {
         sm->oc_hard_since = 0;
         return false;
@@ -703,7 +765,9 @@ static void run_monitoring(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outpu
     }
 
     if (!(vs->status_flags & V500_ST_CHARGE_PERMIT)) {
-        enter_ending(sm, out, in->tick_ms, STOP_REASON_BMS); return;
+        enter_ending(sm, out, in->tick_ms, STOP_REASON_BMS);
+        sm->permit_withdrawn = true;
+        return;
     }
     if (vs->status_flags & V500_ST_NORMAL_STOP_REQ) {
         enter_ending(sm, out, in->tick_ms, STOP_REASON_NORMAL); return;
@@ -734,6 +798,9 @@ static void run_monitoring(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outpu
         if (sm->soc >= (uint8_t)sm->cfg.target_soc) {
             enter_ending(sm, out, in->tick_ms, STOP_REASON_NORMAL); return;
         }
+    }
+    if (in->slow_pause) {
+        enter_ending(sm, out, in->tick_ms, STOP_REASON_BMS); return;
     }
     if (in->tick_ms - sm->state_start_ms > VOLTAGE_CHECK_DELAY_MS) {
         float v_limit = (float)vs->charge_voltage_limit / 10.0f;
@@ -819,6 +886,7 @@ static void enter_ending(tes_sm_t *sm, tes_sm_outputs_t *out, uint32_t tick_ms, 
     sm->relay_open_delay_ms     = 0;
     sm->state                   = TES_STATE_ENDING;
     sm->state_start_ms          = tick_ms;  // ENDING 的 10s 逃生逾時以此為基準
+    sm->permit_withdrawn        = false;
     sm->ending_relay_open       = false;    // 主繼電器等電流降下來才斷，見 ENDING
     sm->last_stop_reason        = reason;
     out->set_psu_current        = true;
