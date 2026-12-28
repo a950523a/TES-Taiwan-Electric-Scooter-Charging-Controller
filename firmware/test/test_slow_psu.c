@@ -134,6 +134,25 @@ int main(void)
     in.current_measured = false; current(0); step(2000); OK(sm.state == TES_STATE_CHARGING && tes_sm_get_snapshot(&sm).output_current == 10.0f);
     in.current_measured = true; current(12.0f); step(120); OK(sm.state == TES_STATE_FAULT && sm.fault_source == FAULT_SRC_OVER_CURRENT);
 
+    // 車子收回許可：100%（同一拍或晚一點才到）算完成，其他情況維持「車輛停止」；繼電器一樣馬上斷
+    for (int c = 0; c < 6; c++) {
+        charging(true); in.vehicle_params.soc = c == 0 ? 100 : 99; step(1);
+        if (c == 0) { OK(sm.state == TES_STATE_ENDING && sm.last_stop_reason == STOP_REASON_NORMAL); continue; }
+        in.vehicle_status.status_flags &= (uint8_t)~V500_ST_CHARGE_PERMIT;
+        if (c == 1) in.vehicle_params.soc = 100;                 // 同一拍
+        if (c == 3) { in.vehicle_status.fault_flags = 1; in.vehicle_params.soc = 100; }
+        if (c == 4) { in.vehicle_status.status_flags |= V500_ST_POSTURE_NG; in.vehicle_params.soc = 100; }
+        step(2); OK(sm.state == TES_STATE_ENDING && !out.relay_on);
+        if (c == 2) { OK(sm.last_stop_reason == STOP_REASON_BMS); in.vehicle_params.soc = 100; step(2); }   // 晚幾幀
+        bool done = c == 1 || c == 2;
+        OK(sm.last_stop_reason == (done ? STOP_REASON_NORMAL : STOP_REASON_BMS));
+        OK((tes_sm_get_snapshot(&sm).led_state == LED_STATE_COMPLETE) == done);
+    }
+    // 自己為了降電流而停：就算 SOC 到 100 也不改（還要續充）
+    charging(true); in.vehicle_params.soc = 99; in.slow_pause = true; step(2); in.slow_pause = false;
+    in.vehicle_params.soc = 100; in.vehicle_status.status_flags &= (uint8_t)~V500_ST_CHARGE_PERMIT; step(2);
+    OK(sm.last_stop_reason == STOP_REASON_BMS);
+
     printf("slow psu: %d checks passed\n", n);
     return 0;
 }

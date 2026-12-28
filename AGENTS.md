@@ -1253,6 +1253,8 @@ re-evaluated every second in IDLE, so turning the knob down clears it.
 
 ### Stop Mode
 Four mutually exclusive termination conditions (NVS key `stop_m`). SM checks in `run_monitoring()`:
+- **The vehicle ending the charge at 100 % counts as complete (author, 2026-12-28):** permit withdrawn + SOC 100 (also when the SOC frame comes a little later, in ENDING), no
+  0x500 fault, posture OK → `STOP_REASON_NORMAL` instead of BMS, so the completion screen and green LED show. Only the recorded reason changes, not when it stops.
 - `STOP_MODE_SOC=0`: BMS SOC ≥ target_soc
 - `STOP_MODE_VOLTAGE=1`: output voltage ≥ stop_voltage_01v/10.0 (NVS key `stop_v`)
 - `STOP_MODE_TIMER=2`: charge_elapsed_ms ≥ charge_timer_min × 60000 (NVS key `timer_m`)

@@ -150,6 +150,7 @@ typedef struct {
     // 車端 0x5F0 不當緊急停止（iE125 每次結束都會送），見 tes_sm_tick
     uint32_t     session_end_ms;
     tes_state_t  prev_tick_state;
+    bool         permit_withdrawn;   // 這次 ENDING 是車端收回充電許可造成的（充到 100% 時改記成充電完成）
     bool         ending_relay_open;  // ENDING 中主繼電器已經斷了（電流降到 1 A 以下或等滿 0.5 s），不再閉合
 
     // 故障自動復歸逾時（enter_fault 設預設值，特定情況可覆寫）

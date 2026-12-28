@@ -404,6 +404,11 @@ void tes_sm_tick(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outputs_t *out)
         break;
 
     case TES_STATE_ENDING: {
+        // 充到 100% 時車子會自己收回許可，和 SOC 變成 100% 幾乎同時（2026-12-28 實車）：算充電完成。
+        // 在這裡判斷，SOC 晚幾幀才到也接得到；車子有報故障、姿勢不對就維持「車輛停止」。只改記錄的原因
+        if (sm->permit_withdrawn && sm->last_stop_reason == STOP_REASON_BMS && sm->soc >= 100u &&
+            in->vehicle_status.fault_flags == 0 && !(in->vehicle_status.status_flags & V500_ST_POSTURE_NG))
+            sm->last_stop_reason = STOP_REASON_NORMAL;
         if (in->psu_connected) {
             out->set_psu_current    = true;
             out->psu_current_target = 0.0f;
@@ -760,7 +765,9 @@ static void run_monitoring(tes_sm_t *sm, const tes_sm_inputs_t *in, tes_sm_outpu
     }
 
     if (!(vs->status_flags & V500_ST_CHARGE_PERMIT)) {
-        enter_ending(sm, out, in->tick_ms, STOP_REASON_BMS); return;
+        enter_ending(sm, out, in->tick_ms, STOP_REASON_BMS);
+        sm->permit_withdrawn = true;
+        return;
     }
     if (vs->status_flags & V500_ST_NORMAL_STOP_REQ) {
         enter_ending(sm, out, in->tick_ms, STOP_REASON_NORMAL); return;
@@ -879,6 +886,7 @@ static void enter_ending(tes_sm_t *sm, tes_sm_outputs_t *out, uint32_t tick_ms, 
     sm->relay_open_delay_ms     = 0;
     sm->state                   = TES_STATE_ENDING;
     sm->state_start_ms          = tick_ms;  // ENDING 的 10s 逃生逾時以此為基準
+    sm->permit_withdrawn        = false;
     sm->ending_relay_open       = false;    // 主繼電器等電流降下來才斷，見 ENDING
     sm->last_stop_reason        = reason;
     out->set_psu_current        = true;
