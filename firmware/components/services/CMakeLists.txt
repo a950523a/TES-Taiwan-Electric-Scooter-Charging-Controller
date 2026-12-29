@@ -24,6 +24,7 @@ idf_component_register(
         "vehicle_ext.c"
         "battery_log.c"
         "pause_log.c"
+        "fault_code.c"
         "esphome_api.c"
         "esphome_svc.c"
     INCLUDE_DIRS

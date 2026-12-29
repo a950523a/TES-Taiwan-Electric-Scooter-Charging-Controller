@@ -10,6 +10,7 @@
 #include "hal/hal_gpio.h"
 #include "services/hwtest_svc.h"
 #include "services/config_svc.h"
+#include "services/fault_code.h"
 #include "services/event_bus.h"
 #include "services/trace_svc.h"
 #include "services/vehicle_ext.h"
@@ -52,7 +53,7 @@ _Static_assert(PAUSE_MAX == SLOW_RETRY_MAX, "one pause per resume");
 static uint8_t        s_pause_n;
 static uint32_t       s_pause_ms;               // 最近一次停充的時間
 static uint8_t        s_last_soc;               // 等續充時車端資料已清掉，紀錄與曲線用最後看到的
-static struct { bool set; uint8_t reason, fault_source; uint16_t fault_ctx_a; } s_end;   // 這一段怎麼結束的
+static struct { bool set; uint8_t reason, fault_source; uint16_t fault_ctx_a; uint8_t fault_sub; } s_end;   // 這一段怎麼結束的
 static bool     s_session_psu_seen      = false; // PSU connected at any tick during session
 static bool     s_session_approx        = false; // 有一段的電流來自讀值不準的電源（藍牙控制板）
 #define ENERGY_Q_APPROX 2   // charge_session_t.energy_estimated：0 量到、1 用設定值估、2 量到但只是約略
@@ -63,6 +64,10 @@ volatile bool g_isense_suspect = false;
 // 本次充入 Ah（充電中有效，其他狀態 0）。tes_snapshot_t 在 TES-Protocol 子模組裡、三個 repo 共用，
 // 所以不加欄位，/status、MQTT 直接讀這個（float 32 位元寫入是原子的）
 volatile float g_session_ah = 0.0f;
+
+// 故障碼（fault_code.h）：低 16 位元＝碼，bit 16–23＝連續幾次。0＝沒有故障。/status 與 OLED 讀
+_Atomic uint32_t g_fault_code = 0;
+static fault_repeat_t s_fault_repeat;
 
 // CAN diag: last received RX raw values + last sent TX frames
 static tes_vehicle_emergency_t s_last_5f0    = {0};
@@ -564,6 +569,7 @@ void task_tes_sm(void *arg)
         snap.energy_wh     = s_session_active ? s_session_energy_wh : 0.0f;
         g_session_ah       = s_session_active ? s_session_ah : 0.0f;
         snap.psu_connected = psu.connected;
+        if (snap.fault_source == FAULT_SRC_NONE) atomic_store(&g_fault_code, 0);
         // CAN diag — RX side
         snap.can.v500_fault        = inputs.vehicle_status.fault_flags;
         snap.can.v500_status       = inputs.vehicle_status.status_flags;
@@ -724,6 +730,17 @@ void task_tes_sm(void *arg)
                 s_session_end_sec += seg_s;
                 s_session_end_v   = snap.output_voltage;
             }
+            if (curr == TES_STATE_FAULT || curr == TES_STATE_EMERGENCY) {
+                const fault_facts_t ff = {
+                    .source = snap.fault_source, .ctx_a = snap.fault_ctx_a, .ctx_b = snap.fault_ctx_b,
+                    .can_seen = s_veh_rx_seen, .cp_on = snap.cp_state == CP_STATE_ON,
+                    .was_active = prev == TES_STATE_PARAM_EXCHANGE || prev == TES_STATE_PRE_CHARGE || prev == TES_STATE_CHARGING,
+                };
+                uint16_t code = fault_code_make(&ff);
+                uint8_t  rep  = fault_repeat_add(&s_fault_repeat, code, s_session_active ? s_session_end_sec : 0);
+                atomic_store(&g_fault_code, code | ((uint32_t)rep << 16));
+                trace_svc_logf(s_trace_session, "FAULT CODE E%03u x%u", (unsigned)code, (unsigned)rep);
+            }
             // 這一段怎麼結束的，在第一個終止狀態就記下來：等續充的期間故障會被清掉。急停一律以急停為準
             if (s_session_active && ((!s_end.set && (curr == TES_STATE_IDLE || curr == TES_STATE_FAULT)) ||
                                      curr == TES_STATE_EMERGENCY)) {
@@ -731,6 +748,7 @@ void task_tes_sm(void *arg)
                 s_end.reason       = snap.stop_reason;
                 s_end.fault_source = snap.fault_source;
                 s_end.fault_ctx_a  = snap.fault_ctx_a;
+                s_end.fault_sub    = snap.fault_source ? (uint8_t)((uint16_t)atomic_load(&g_fault_code) % 10u) : 0;
             }
         }
 
@@ -748,7 +766,7 @@ void task_tes_sm(void *arg)
                            (unsigned)s_pause_n, s_retry.own ? "charger" : "vehicle", (unsigned)s_last_soc, s_retry.cap_01a / 10.0f, psu.current);
         }
         if (s_retry.pending && s_pause_n) s_pause[s_pause_n - 1].fault = s_retry.flags | (s_retry.own ? PAUSE_OWN_STOP : 0u);
-        if (user_cancel) { s_end.set = true; s_end.reason = STOP_REASON_USER; s_end.fault_source = FAULT_SRC_NONE; s_end.fault_ctx_a = 0; }
+        if (user_cancel) { s_end.set = true; s_end.reason = STOP_REASON_USER; s_end.fault_source = FAULT_SRC_NONE; s_end.fault_ctx_a = 0; s_end.fault_sub = 0; }
 
         // 整次充電結束才結算成一筆：等續充時不算結束；取消、放棄、續充失敗時在那一拍結算
         const bool session_open = slow_retry_session_open(&s_retry, snap.state);
@@ -778,6 +796,7 @@ void task_tes_sm(void *arg)
                 .energy_estimated = !s_session_psu_seen ? 1 : s_session_approx ? ENERGY_Q_APPROX : 0,
                 // 故障診斷一併存進紀錄，讓歷史頁面能直接說明停止原因
                 .fault_source     = s_end.fault_source,
+                ._pad             = s_end.fault_sub,   // 故障碼的尾數；子模組的結構不改名，舊紀錄是 0
                 .fault_ctx_a      = s_end.fault_ctx_a,
             };
             charger_event_t sess_evt = { .type = EVT_SESSION_COMPLETE,

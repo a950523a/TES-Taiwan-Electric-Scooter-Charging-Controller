@@ -5,6 +5,7 @@
 
 #include "services/display_svc.h"
 #include "services/config_svc.h"
+#include "services/fault_code.h"
 #include "services/network_svc.h"
 #include "services/mqtt_svc.h"
 #include "drivers/display_driver.h"
@@ -776,8 +777,16 @@ static const char *state_name(tes_state_t state)
 // 故障說明。中文一行 10 個字、英文 l1 約 21 字（6x10）、l2 約 25 字（5x8）。
 // 完整說明與處置建議在網頁與 App。
 //   l1 = 發生什麼事，l2 = 該怎麼辦；detail 由 fault_detail() 依 fault_ctx_a/b 組出實際數值（英數）
-static void fault_src_text(uint8_t src, uint16_t ctx_a, uint16_t ctx_b, const char **l1, const char **l2)
+static void fault_src_text(uint8_t src, uint16_t ctx_a, uint16_t ctx_b, uint16_t code, const char **l1, const char **l2)
 {
+    switch (code) {             // 故障碼分得比 fault_source 細的幾種
+    case 11: *l1 = L("No vehicle found",  ZH("沒有偵測到車輛"));   *l2 = L("Push the plug fully in",  ZH("請把充電槍插到底")); return;
+    case 12: *l1 = L("No CAN from car",   ZH("收不到車輛訊號"));   *l2 = L("Re-plug, check CAN",      ZH("重插並檢查CAN線")); return;
+    case 13: *l1 = L("Car refuses",       ZH("車輛不同意充電"));   *l2 = L("See the car dashboard",   ZH("請看車輛儀表")); return;
+    case 32: *l1 = L("Car not ready",     ZH("車輛沒有準備好"));   *l2 = L("Unplug, then try again",  ZH("拔槍重插再試")); return;
+    case 92: *l1 = L("Vehicle E-stop",    ZH("車輛緊急停止"));     *l2 = L("See the car dashboard",   ZH("請看車輛儀表")); return;
+    default: break;
+    }
     switch ((fault_source_t)src) {
     case FAULT_SRC_VEHICLE_TIMEOUT:
         if (ctx_b & 0x100u) {   // 充電中 CAN 中斷（規範 12.5），不是握手等不到許可
@@ -941,14 +950,63 @@ static void draw_wifi(uint32_t now)
     if (mqtt_svc_is_connected()) display_driver_draw_box(126, 1, 2, 2);
 }
 
+// 故障畫面每 14 秒一輪：前 6 秒文字、後 8 秒 QR Code（官網的排除步驟，fault_code.h）
+#define FAULT_TEXT_MS 6000u
+#define FAULT_QR_MS   8000u
+
+static uint16_t fault_code_now(void)
+{
+    extern _Atomic uint32_t g_fault_code;   // task_tes_sm.c
+    return (uint16_t)atomic_load(&g_fault_code);
+}
+
+static bool render_fault_qr(uint16_t code, uint32_t now)
+{
+    static uint16_t s_code;                 // 這次畫的是哪個碼、從什麼時候開始
+    static uint32_t s_since, s_last, s_rows[FAULT_QR_N];
+    static bool     s_ok;
+    if (code != s_code || now - s_last > 1000u) {       // 換了故障，或剛回到這個畫面：先給文字
+        char url[40];
+        snprintf(url, sizeof url, FAULT_GUIDE_URL "%03u", (unsigned)code);
+        s_ok = code != 0 && code != FAULT_CODE_NORMAL_END && fault_qr_make(url, s_rows);
+        s_code = code; s_since = now;
+    }
+    s_last = now;
+    if (!s_ok || (now - s_since) % (FAULT_TEXT_MS + FAULT_QR_MS) < FAULT_TEXT_MS) return false;
+
+    char buf[8];
+    snprintf(buf, sizeof buf, "E%03u", (unsigned)code);
+    display_driver_font_bold();
+    display_driver_draw_str(0, 14, buf);
+    if (lang_zh()) {
+        display_driver_font_zh();
+        display_driver_draw_utf8(0, 34, ZH("手機掃描"));
+        display_driver_draw_utf8(0, 48, ZH("看排除步驟"));
+    } else {
+        display_driver_font_small();
+        display_driver_draw_str(0, 32, "Scan for");
+        display_driver_draw_str(0, 44, "how to fix");
+    }
+    // 亮底黑格，一格 2×2，四周留 3 格白邊（手機要白邊才認得）
+    display_driver_draw_box(65, 1, 62, 62);
+    display_driver_set_color(0);
+    for (int y = 0; y < FAULT_QR_N; y++)
+        for (int x = 0; x < FAULT_QR_N; x++)
+            if (s_rows[y] & (1u << x)) display_driver_draw_box(71 + x * 2, 7 + y * 2, 2, 2);
+    display_driver_set_color(1);
+    return true;
+}
+
 static void render_fault(const tes_snapshot_t *snap, uint32_t now)
 {
     char buf[24], detail[26];
+    const uint16_t code = fault_code_now();
+    if (render_fault_qr(code, now)) return;
     const char *l1, *l2;
-    fault_src_text(snap->fault_source, snap->fault_ctx_a, snap->fault_ctx_b, &l1, &l2);
+    fault_src_text(snap->fault_source, snap->fault_ctx_a, snap->fault_ctx_b, code, &l1, &l2);
     fault_detail(snap, detail, sizeof(detail));
     bool emerg = snap->state == TES_STATE_EMERGENCY;
-    snprintf(buf, sizeof(buf), "0x%02X", snap->last_fault_flags);
+    snprintf(buf, sizeof(buf), "E%03u", (unsigned)code);
 
     if (lang_zh()) {
         // 中文：標題、兩行說明各 12 px，數值與故障碼用英數小字

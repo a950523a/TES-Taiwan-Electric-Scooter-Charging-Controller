@@ -350,6 +350,14 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "fault_source",      snap.fault_source);   // fault_source_t
     cJSON_AddNumberToObject(root, "fault_ctx_a",       snap.fault_ctx_a);    // 意義依 fault_source
     cJSON_AddNumberToObject(root, "fault_ctx_b",       snap.fault_ctx_b);
+    {   // 故障碼與連續次數（fault_code.h）
+        extern _Atomic uint32_t g_fault_code;
+        uint32_t fc = atomic_load(&g_fault_code);
+        if (fc) {
+            cJSON_AddNumberToObject(root, "fault_code",   fc & 0xFFFFu);
+            cJSON_AddNumberToObject(root, "fault_repeat", fc >> 16);
+        }
+    }
     cJSON_AddNumberToObject(root, "stop_reason",       snap.stop_reason);    // stop_reason_t
     {   // 電源降太慢被車子中止，自動用較低電流續充（slow_retry.h）
         extern _Atomic uint32_t g_slow_retry;
@@ -1355,6 +1363,7 @@ static esp_err_t handle_get_history(httpd_req_t *req)
         cJSON_AddNumberToObject(obj, "session_id",       b->session_id);
         cJSON_AddNumberToObject(obj, "fault_source",     b->fault_source);
         cJSON_AddNumberToObject(obj, "fault_ctx_a",      b->fault_ctx_a);
+        if (b->fault_source && b->_pad) cJSON_AddNumberToObject(obj, "fault_code", b->fault_source * 10 + b->_pad);
         // 途中自動續充過才有：哪裡停、為什麼停（pause_log.h）
         charge_pause_t ps[PAUSE_MAX];
         uint8_t np = log_svc_get_pauses(b->session_id, ps);

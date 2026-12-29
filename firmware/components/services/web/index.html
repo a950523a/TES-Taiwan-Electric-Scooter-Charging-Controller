@@ -263,9 +263,11 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 <div class="falert info" id="hw-warn" style="display:none"></div>
 <div class="falert info" id="volt-over" style="display:none"></div>
 <div class="falert" id="fr" style="display:none">
-    <div class="fa-t"><span id="fa-ic">⚠</span><span id="fa-title">--</span></div>
+    <div class="fa-t"><span id="fa-ic">⚠</span><span id="fa-title">--</span><span id="fa-code" style="margin-left:auto"></span></div>
     <div class="fa-why" id="fa-why"></div>
     <div class="fa-do"  id="fa-do"></div>
+    <div class="fa-why" id="fa-rep" style="display:none"></div>
+    <div class="fa-why" id="fa-link" style="display:none"><a href="#" target="_blank" rel="noopener">查看排除步驟</a></div>
     <div class="fa-raw" id="fa-raw"></div>
   </div>
 
@@ -1021,6 +1023,17 @@ function renderNodes(list){
   }).join('');
 }
 
+// 故障碼（E013，韌體 fault_code.h）分得比 fault_source 細的幾種，蓋掉上面的說法。App 的 faults.ts 有同一份
+const FAULT_CODES={
+ 11: { title: '沒有偵測到車輛', act: '把充電槍拔出來重新插到底，確認卡榫有扣住，並照平常充電的方式準備好車輛。' },
+ 12: { title: '收不到車輛訊號', act: '拔出充電槍等 10 秒重插；看槍頭小端子有沒有歪掉或髒污。自己接的線請檢查 CAN H/L 有沒有接反或鬆脫。' },
+ 13: { title: '車輛不同意充電', act: '車輛有回應，但不允許充電。看儀表的電量和警告訊息；剛騎完的話先降溫 30 分鐘，再重插一次。' },
+ 32: { title: '車輛沒有準備好', act: '拔出充電槍等 10 秒再插，重新開始；看儀表有沒有警告訊息。' },
+ 92: { title: '充電途中車輛要求緊急停止', why: '車輛送出了緊急停止訊號，已停止輸出。', info: false, act: '看車輛儀表的警告訊息，確認車輛和電池沒有過熱或異味，再重新插槍。' },
+};
+const faultInfo=(src,code)=>FAULTS[src]?{...FAULTS[src],...(FAULT_CODES[code]||{})}:null;
+const eCode=c=>'E'+String(c).padStart(3,'0');
+
 function renderFault(d){
   const fr=document.getElementById('fr');
   const src=d.fault_source|0;
@@ -1032,15 +1045,24 @@ function renderFault(d){
   const show=src>0||!!d.fault||d.state==='fault'||d.state==='emergency';
   if(!show){fr.style.display='none';return;}
 
-  const f=FAULTS[src];
+  const code=d.fault_code|0, f=faultInfo(src,code);
   const a=d.fault_ctx_a|0, b=d.fault_ctx_b|0;
   fr.style.display='block';
   fr.className='falert'+(f&&f.info?' info':'');
   document.getElementById('fa-ic').textContent=f&&f.info?'ℹ':'⚠';
   const T=f?(typeof f.title==='function'?f.title(a,b):f.title):`未知故障（代碼 ${src}）`;
   document.getElementById('fa-title').textContent=T;
+  document.getElementById('fa-code').textContent=code?eCode(code):'';
   document.getElementById('fa-why').innerHTML=f?(typeof f.why==='function'?f.why(a,b):f.why):'';
   document.getElementById('fa-do').innerHTML =f?(typeof f.act==='function'?f.act(a,b):f.act):'';
+
+  // 排除步驟在官網（和 OLED 的 QR Code 同一頁）。接熱點時沒有網路，不給連結；充完後的 E091 不是故障，也不給
+  const lk=document.getElementById('fa-link');
+  lk.style.display=code&&code!==91&&d.wifi_connected&&location.hostname!=='192.168.4.1'?'block':'none';
+  lk.firstElementChild.href='https://a950523a.github.io/e#'+String(code).padStart(3,'0');
+  const rp=document.getElementById('fa-rep');
+  rp.style.display=code&&code!==91&&d.fault_repeat>=3?'block':'none';
+  rp.textContent=`同一個故障已經連續 ${d.fault_repeat|0} 次。照步驟做過還是一樣，請申請維修。`;
 
   // 原始數值降級成註腳 —— 需要時才看，不再是使用者唯一能看到的東西
   const parts=[`fault_source=${src}`];
@@ -2658,8 +2680,9 @@ function rowHtml(r){
     // 與即時故障面板同一套說法（「充電槍鬆脫」「電壓上限設得太低」…）。
     const fs=r.fault_source|0;
     if((r.stop_reason===2||r.stop_reason===3)&&fs>0&&FAULTS[fs]){
-      const ft=FAULTS[fs].title;
+      const ft=faultInfo(fs,r.fault_code).title;
       reasonText=(typeof ft==='function')?ft(r.fault_ctx_a|0,0):ft;
+      if(r.fault_code)reasonText=eCode(r.fault_code)+' '+reasonText;
     }
     // 開始時間：2026-10-17 之前的紀錄與一直沒對到時的那幾輪沒有（0）
     const when=r.start_epoch?fmtWhen(r.start_epoch):'<span style="color:var(--t2)">—</span>';

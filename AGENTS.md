@@ -1556,6 +1556,15 @@ which hid every fault that doesn't set one (PSU lost, CP lost, voltage limit).
 The OLED shows a two-line description plus the context values, with the raw code demoted to
 a footnote — in Chinese or English (`oled_lang`, see **OLED: Chinese, animations, screensaver**).
 
+**Fault codes and the QR code (2026-12-29, not tested on hardware).** `services/fault_code.c` (pure C, `test/test_fault_code.c`) turns the recorded facts into a
+code = `fault_source` × 10 + a sub-case, shown as `E013`: 11 no CP and no CAN, 12 CP but no CAN, 13 car answers but does not permit, 14 CAN lost, 31 / 32 pre-charge timeout with CP lost /
+present, 51 / 52 / 53 PSU link lost / no output / not ready, 61-65 by 0x500 fault bit, 91 vehicle 0x5F0 after a charge (normal), 92 during one, x1 for the rest.
+**Published codes never change meaning; only add new last digits.** Display only, never used for charging decisions. `task_tes_sm` computes it on entering FAULT / EMERGENCY (`g_fault_code`, trace line `FAULT CODE`);
+`/status` and `/history` `fault_code`, `/status` `fault_repeat` (same code in a row; ≥ 10 min of charging resets it). In history it sits in `charge_session_t._pad`, 0 for older records.
+- OLED: the fault text for 6 s, then 8 s of QR code (2-L, 25 × 25 modules at 2 px, own encoder, mask 4; output equal to python-qrcode for all 1000 codes). Not for E091. It opens
+  `https://a950523a.github.io/e#013`. **That page must have a new code before a release that shows it.** Whether a phone reads it off the real OLED is not tested.
+- Web and app: code, link and "same fault n times" (from 3 up). The link only when the charger is on a router: a phone on its hotspot has no internet. `FAULT_CODES` in `index.html` = the app's `faults.ts`.
+
 **Visibility is keyed to `fault_source`, never `fault_latched` (v3.5.0).** The SM clears
 `fault_latched` when FAULT auto-recovers — after `fault_timeout_ms`, which is 10 s for most
 faults but only **1 s** for CP-loss in manual mode — so anything gated on it disappeared
