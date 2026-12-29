@@ -224,7 +224,7 @@ esp_err_t config_svc_init(void)
         uint32_t tmp;
         s_cfg.oled_lang = (hal_nvs_get_u32(NVS_NS, NVS_KEY_OLED_LANG, &tmp) == ESP_OK && tmp <= OLED_LANG_EN)
                           ? (uint8_t)tmp : OLED_LANG_ZH;
-        s_cfg.oled_anim = (hal_nvs_get_u32(NVS_NS, NVS_KEY_OLED_ANIM, &tmp) == ESP_OK && tmp <= OLED_ANIM_OFF)
+        s_cfg.oled_anim = (hal_nvs_get_u32(NVS_NS, NVS_KEY_OLED_ANIM, &tmp) == ESP_OK && tmp <= OLED_ANIM_MAX)
                           ? (uint8_t)tmp : OLED_ANIM_BOTH;
         s_cfg.ss_min    = (hal_nvs_get_u32(NVS_NS, NVS_KEY_SS_MIN, &tmp) == ESP_OK && OLED_SS_MIN_VALID(tmp))
                           ? (uint8_t)tmp : 5;
@@ -374,7 +374,7 @@ esp_err_t config_svc_set_stop(stop_mode_t mode, uint16_t stop_voltage_01v, uint1
 
 esp_err_t config_svc_set_oled(uint8_t lang, uint8_t anim, uint8_t ss_min, uint8_t ss_style)
 {
-    if (lang > OLED_LANG_EN || anim > OLED_ANIM_OFF || !OLED_SS_MIN_VALID(ss_min) || ss_style > OLED_SS_DARK)
+    if (lang > OLED_LANG_EN || anim > OLED_ANIM_MAX || !OLED_SS_MIN_VALID(ss_min) || ss_style > OLED_SS_DARK)
         return ESP_ERR_INVALID_ARG;
     CFG_WRITE_BEGIN();
     s_cfg.oled_lang = lang;

@@ -465,10 +465,11 @@ static void item_label(int item, char *buf, size_t bufsz)
         snprintf(buf, bufsz, "%s", s_edit_lang == OLED_LANG_ZH ? ZH("語言: 中文") : "Language: English");
         break;
     case MENU_ITEM_CHG_ANIM: {
-        static const char *const en[] = { "All", "Battery", "Arrows", "OFF" };
-        static const char *const zh[] = { ZH("全部"), ZH("電池"), ZH("箭頭"), ZH("關") };
+        static const char *const en[] = { "All", "Battery", "Arrows", "OFF", "Turtle" };
+        static const char *const zh[] = { ZH("全部"), ZH("電池"), ZH("箭頭"), ZH("關"), ZH("海龜") };
+        uint8_t idx = s_edit_anim <= OLED_ANIM_MAX ? s_edit_anim : 0;
         snprintf(buf, bufsz, "%s%s", L("Charge anim: ", ZH("充電動畫: ")),
-                 L(en[s_edit_anim & 3], zh[s_edit_anim & 3]));
+                 L(en[idx], zh[idx]));
         break;
     }
     case MENU_ITEM_SAVER:
@@ -709,7 +710,7 @@ static void value_step(int item, int delta)
         s_edit_lang = s_edit_lang == OLED_LANG_ZH ? OLED_LANG_EN : OLED_LANG_ZH;
         break;
     case MENU_ITEM_CHG_ANIM:   // 上 = 下一個，下 = 上一個
-        s_edit_anim = (uint8_t)((s_edit_anim + (delta > 0 ? 1 : 3)) % 4);
+        s_edit_anim = (uint8_t)((s_edit_anim + (delta > 0 ? 1 : OLED_ANIM_MAX)) % (OLED_ANIM_MAX + 1));
         break;
     case MENU_ITEM_SAVER: {
         static const uint8_t opts[] = { 5, 15, 30, 0 };
@@ -1082,6 +1083,46 @@ static void draw_arrows(int y, uint32_t f)
     }
 }
 
+static int charge_progress_pct(const tes_snapshot_t *snap, const charger_config_t *cfg)
+{
+    int pct;
+    if (cfg->stop_mode == STOP_MODE_TIMER) {
+        uint32_t total = (uint32_t)cfg->charge_timer_min * 60u;
+        pct = total ? (int)((snap->elapsed_seconds * 100u) / total) : 0;
+    } else if (cfg->stop_mode == STOP_MODE_ENERGY) {
+        pct = cfg->stop_energy_wh ? (int)(snap->energy_wh * 100.0f / (float)cfg->stop_energy_wh) : 0;
+    } else if (cfg->stop_mode == STOP_MODE_VOLTAGE) {
+        pct = snap->soc;
+    } else {
+        pct = snap->target_soc ? (snap->soc * 100) / (int)snap->target_soc : snap->soc;
+    }
+    if (pct < 0) return 0;
+    if (pct > 100) return 100;
+    return pct;
+}
+
+// 充電中海龜進度條：範圍 y 30..38（不壓到第 2 行與第 3 行），四隻鰭隨 f 划水
+static void draw_turtle_bar(int pct, int cy, uint32_t f)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    int tx = 6 + (pct * 114) / 100;
+    if (tx > 6) display_driver_draw_box(0, cy - 1, tx - 6, 3);
+    if (tx + 8 < 128) display_driver_draw_hline(tx + 8, cy, 128 - (tx + 8));
+    display_driver_draw_box(127, cy - 1, 1, 3);
+    // 小海龜朝右：殼、頭、尾巴、四隻鰭
+    display_driver_draw_box(tx - 4, cy - 2, 8, 5);
+    display_driver_draw_hline(tx - 3, cy - 3, 6);
+    display_driver_draw_hline(tx - 3, cy + 3, 6);
+    display_driver_draw_box(tx + 4, cy - 1, 3, 3);
+    display_driver_draw_hline(tx - 5, cy, 1);
+    int k = ((f / 3) % 2) ? 1 : -1;
+    display_driver_draw_line(tx + 1, cy - 3, tx + 2 + k, cy - 4);
+    display_driver_draw_line(tx + 1, cy + 3, tx + 2 - k, cy + 4);
+    display_driver_draw_line(tx - 2, cy - 3, tx - 3 - k, cy - 4);
+    display_driver_draw_line(tx - 2, cy + 3, tx - 3 + k, cy + 4);
+}
+
 // ── 慢電源（藍牙控制板）的行為（2026-12-28 使用者：OLED 看不出充電器在做什麼）──────────
 // 自動停充調整電流時，狀態機走的是一般的停充流程，畫面原本是「待機中」再自己連線。
 // 續充資料由 g_slow_retry 來：cap 有值 = 這次充電還沒結束；wait 有值 = 停充、等著續充
@@ -1155,6 +1196,8 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     uint32_t f = anim_frame(now);
     bool charging = snap->state == TES_STATE_CHARGING;
     bool arrows   = charging && anim_on(OLED_ANIM_ARROWS);
+    bool turtle   = charging && cfg->oled_anim == OLED_ANIM_TURTLE;
+    bool strip    = arrows || turtle;
     bool approx   = psu_driver_get_status().approx;   // 藍牙控制板的讀值只是約略：數字前加 ~
 
     const char *title = charging ? charging_title(snap, now, approx) : state_name(snap->state);
@@ -1162,9 +1205,9 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     draw_wifi(now);
     if (charging && anim_on(OLED_ANIM_BATTERY)) draw_battery(snap->soc, f);
 
-    // 行 2：電壓／電流；開了箭頭動畫就在下面多一排箭頭，行 3 與底行往下移
-    int y3   = arrows ? 50 : 42;
-    int ybot = (arrows || lang_zh()) ? 62 : 56;
+    // 行 2：電壓／電流；開了箭頭或海龜進度條就在下面多一排動畫，行 3 與底行往下移
+    int y3   = strip ? 50 : 42;
+    int ybot = (strip || lang_zh()) ? 62 : 56;
 
     display_driver_font_medium();
     if (cfg->stop_mode == STOP_MODE_VOLTAGE) {
@@ -1204,7 +1247,8 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
         snprintf(buf, sizeof(buf), "%luh%02lum", rem_min / 60, rem_min % 60);
         display_driver_draw_str(cfg->stop_mode == STOP_MODE_ENERGY ? 86 : 80, y3, buf);
     }
-    if (arrows) draw_arrows(31, f);
+    if (arrows)      draw_arrows(31, f);
+    else if (turtle) draw_turtle_bar(charge_progress_pct(snap, cfg), 34, f);
 
     // FAULT / EMERGENCY 已在前面走專屬畫面，這裡只會是正常運作狀態
     psu_status_t ps  = psu_driver_get_status();

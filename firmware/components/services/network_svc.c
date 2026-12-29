@@ -678,7 +678,7 @@ static const httpd_uri_t s_uri_get_config = {
 //   stop_mode    int     (0 SOC、1 電壓、2 時間、3 充入電量)
 //   stop_energy  float kWh (0.1–20.0，stop_mode=3 時用)
 //   oled_lang    int     (0 中文、1 English)
-//   oled_anim    int     (充電動畫 0 全部、1 電池、2 箭頭、3 關)
+//   oled_anim    int     (充電動畫 0 全部、1 電池、2 箭頭、3 關、4 海龜進度條)
 //   ss_min       int     (螢幕保護分鐘 0 關／5／15／30)
 //   ss_style     int     (0 烏龜、1 全黑)
 //   beacon       bool
@@ -922,7 +922,7 @@ static esp_err_t handle_post_config(httpd_req_t *req)
         oled_lang = (uint8_t)item->valueint; oled_changed = true;
     }
     item = cJSON_GetObjectItem(root, "oled_anim");
-    if (cJSON_IsNumber(item) && item->valueint >= 0 && item->valueint <= OLED_ANIM_OFF) {
+    if (cJSON_IsNumber(item) && item->valueint >= 0 && item->valueint <= OLED_ANIM_MAX) {
         oled_anim = (uint8_t)item->valueint; oled_changed = true;
     }
     item = cJSON_GetObjectItem(root, "ss_min");

@@ -287,7 +287,7 @@
     '一般故障 10 秒後自動復歸；按下緊急停止鈕後仍需手動 Reset Fault；充電完成後須斷槍再重插才能再次觸發。':
       'Most faults clear after 10 s; after the emergency button a manual Reset Fault is needed; after a full charge, unplug and plug in again to trigger it again.',
     '🖥 螢幕（OLED）': '🖥 Display (OLED)', '顯示語言': 'Language', '充電中動畫': 'Charging animation',
-    '電池＋箭頭': 'Battery + arrows', '只要電池': 'Battery only', '只要箭頭': 'Arrows only',
+    '電池＋箭頭': 'Battery + arrows', '只要電池': 'Battery only', '只要箭頭': 'Arrows only', '海龜進度條': 'Turtle bar',
     '螢幕保護（待機多久沒人碰）': 'Screensaver (idle time in standby)', '5 分鐘': '5 min', '15 分鐘': '15 min', '30 分鐘': '30 min',
     '螢幕保護樣式': 'Screensaver style', '游泳的烏龜': 'Swimming turtle', '全黑': 'Dark',
     '待機時畫面每分鐘會偏移 1 像素防烙印（一律開著）。螢幕保護會顯示狀態、時間、電源電壓，每分鐘換位置； 喚醒的那一下按鍵只會喚醒，不會開始或停止充電。故障一發生會立刻蓋過動畫與螢幕保護。 改完按下方的「儲存」。':

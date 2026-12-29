@@ -67,7 +67,8 @@ typedef struct {
 } charger_config_t;
 
 enum { OLED_LANG_ZH = 0, OLED_LANG_EN = 1 };
-enum { OLED_ANIM_BOTH = 0, OLED_ANIM_BATTERY = 1, OLED_ANIM_ARROWS = 2, OLED_ANIM_OFF = 3 };
+enum { OLED_ANIM_BOTH = 0, OLED_ANIM_BATTERY = 1, OLED_ANIM_ARROWS = 2, OLED_ANIM_OFF = 3, OLED_ANIM_TURTLE = 4 };
+#define OLED_ANIM_MAX OLED_ANIM_TURTLE
 enum { OLED_SS_TURTLE = 0, OLED_SS_DARK = 1 };
 #define OLED_SS_MIN_VALID(m) ((m) == 0 || (m) == 5 || (m) == 15 || (m) == 30)
 
