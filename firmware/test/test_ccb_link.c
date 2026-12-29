@@ -184,14 +184,26 @@ int main(void)
     ccb_request_power(&c, true);  run(&c, &b, 5000); OK(b.n_power == 2 && b.last_power == 1);
     ccb_request_power(&c, false); ccb_on_disconnect(&c, CCB_ERR_NONE); up(&c, &b); run(&c, &b, 5000); OK(b.n_power == 2);
     OK(ccb_output_off(4) && ccb_output_off(43) && !ccb_output_off(0) && !ccb_output_off(1));
-    // 可用功率：插座與控制板上限取小；電壓偏低照實測、偏高不多給；讀不到 AC 當 110 V
-    OK(ccb_power_w(231.0f, 150, 0) == 3036 && ccb_power_w(220.0f, 150, 0) == 3036);
-    OK(ccb_power_w(200.0f, 150, 0) == 2760);
-    OK(ccb_power_w(110.0f, 150, 0) == 1518 && ccb_power_w(118.0f, 150, 0) == 1518 && ccb_power_w(100.0f, 150, 0) == 1380);
-    OK(ccb_power_w(0.0f, 150, 0) == 1518);
-    OK(ccb_power_w(231.0f, 150, 2000) == 2000 && ccb_power_w(110.0f, 150, 2000) == 1518);
-    OK(ccb_power_w(231.0f, 0, 2000) == 2000 && ccb_power_w(231.0f, 0, 0) == 0);
-    OK(ccb_power_w(231.0f, 630, 60000) == 12751);
+    // 可用功率：插座與控制板上限取小；電壓只分 110／220 V 兩級，壓降不影響；讀不到 AC 當 110 V
+    OK(ccb_power_w(true, 150, 0) == 3036 && ccb_power_w(false, 150, 0) == 1518);
+    OK(ccb_power_w(true, 150, 2000) == 2000 && ccb_power_w(false, 150, 2000) == 1518);
+    OK(ccb_power_w(true, 0, 2000) == 2000 && ccb_power_w(true, 0, 0) == 0);
+    OK(ccb_power_w(true, 630, 60000) == 12751);
+    // 110／220 判定：標稱 ±10 %；充電中連續低 5 秒才降、只降不升，沒電流了才升回來
+    ccb_ac_t ac = { 0 };
+    OK(!ccb_ac_high(&ac, 0.0f, 0.0f, 0) && !ccb_ac_high(&ac, 118.0f, 0.0f, 0) && !ccb_ac_high(&ac, 150.0f, 0.0f, 0) && !ccb_ac_high(&ac, 197.0f, 0.0f, 0));
+    OK(!ccb_ac_high(&ac, 215.0f, 20.0f, 0) && ccb_ac_high(&ac, 199.0f, 0.0f, 0) && !ccb_ac_high(&ac, 243.0f, 0.0f, 0) && ccb_ac_high(&ac, 220.0f, 0.0f, 0));
+    OK(ccb_ac_high(&ac, 190.0f, 50.0f, 1000) && ccb_ac_high(&ac, 190.0f, 50.0f, 5900) && ccb_ac_high(&ac, 205.0f, 50.0f, 6000));   // 瞬間壓降
+    OK(ccb_ac_high(&ac, 190.0f, 50.0f, 7000) && !ccb_ac_high(&ac, 190.0f, 50.0f, 12000));
+    OK(!ccb_ac_high(&ac, 215.0f, 20.0f, 13000) && ccb_ac_high(&ac, 220.0f, 0.0f, 14000));
+    OK(ccb_ac_high(&ac, 190.0f, 50.0f, 0xFFFFFF00u) && !ccb_ac_high(&ac, 190.0f, 50.0f, 0xFFFFFF00u + 5000u));   // 毫秒回捲
+    OK(ccb_ac_normal(100.0f) && ccb_ac_normal(120.9f) && ccb_ac_normal(199.0f) && ccb_ac_normal(241.0f));
+    OK(!ccb_ac_normal(98.0f) && !ccb_ac_normal(122.0f) && !ccb_ac_normal(150.0f) && !ccb_ac_normal(197.0f) && !ccb_ac_normal(243.0f));
+    // 110 V：沒另外設定最高 16 A（原本設得更低就用低的），設了就照設定；220 V 不受影響
+    OK(ccb_outlet_da(false, 320, 0) == 160 && ccb_outlet_da(false, 0, 0) == 160);
+    OK(ccb_outlet_da(false, 150, 0) == 150 && ccb_outlet_da(false, 100, 0) == 100);
+    OK(ccb_outlet_da(false, 320, 200) == 200 && ccb_outlet_da(false, 100, 200) == 200 && ccb_outlet_da(false, 0, 50) == 50);
+    OK(ccb_outlet_da(true, 320, 50) == 320 && ccb_outlet_da(true, 0, 50) == 0);
     b = fresh(); b.plim = 1500.0f; ccb_init(&c, "1234"); up(&c, &b);
     OK(c.d.p_limit_w == 1500 && c.d.in_a == 3.5f);
     b.plim = 0.0f; ccb_set_target(&c, 9000, 300); run(&c, &b, 40000); OK(c.d.p_limit_w == 0 && b.n_a8 >= 1);

@@ -177,13 +177,41 @@ void ccb_on_notify(ccb_t *c, const uint8_t *p, size_t n, uint32_t now_ms)
     }
 }
 
-uint16_t ccb_power_w(float in_v, uint16_t outlet_da, uint16_t board_limit_w)
+// 正常範圍 = 標稱 ±10 %（使用者 2026-12-29 定）。充電中不放寬：壓降再大就是線太細或接點發熱，本來就該降
+#define NO_LOAD_A   1.0f
+#define AC_LOW_MS   5000u   // 充電中連續低這麼久才算數（別的電器啟動會瞬間拉低）
+
+static bool in_band(float v, float nominal) { return v >= nominal * 0.9f && v <= nominal * 1.1f; }
+
+bool ccb_ac_normal(float in_v) { return in_band(in_v, 110.0f) || in_band(in_v, 220.0f); }
+
+bool ccb_ac_high(ccb_ac_t *t, float in_v, float out_a, uint32_t now_ms)
+{
+    bool ok = in_band(in_v, 220.0f), loaded = out_a >= NO_LOAD_A;
+    if (ok) {
+        t->low = false;
+        if (!loaded) t->high = true;   // 有負載時只降不升：不然降功率→電壓回升→又升回去，來回跳
+    } else if (!t->low) {
+        t->low    = true;
+        t->low_ms = now_ms;
+    }
+    if (t->low && (!loaded || now_ms - t->low_ms >= AC_LOW_MS)) t->high = false;
+    return t->high;
+}
+
+uint16_t ccb_outlet_da(bool ac_high, uint16_t outlet_da, uint16_t outlet110_da)
+{
+    if (ac_high) return outlet_da;
+    if (outlet110_da) return outlet110_da;
+    return outlet_da && outlet_da < CCB_OUTLET110_DEF_DA ? outlet_da : CCB_OUTLET110_DEF_DA;
+}
+
+uint16_t ccb_power_w(bool ac_high, uint16_t outlet_da, uint16_t board_limit_w)
 {
     uint32_t p = 0;
     if (outlet_da) {
-        // 斷路器看的是電流：電壓偏低照實測算，偏高也不多給。150 V 以下當 110 V 插座
-        float nominal = in_v >= 150.0f ? 220.0f : 110.0f;
-        float v = in_v >= 80.0f && in_v < nominal ? in_v : nominal;
+        // 讀到的電壓只用來分辨 110／220 V，不拿來算：負載一上來電壓就會被拉低，功率會跟著往下掉（使用者 2026-12-29 定）
+        float v = ac_high ? 220.0f : 110.0f;
         p = (uint32_t)(v * outlet_da / 10.0f * CCB_AC_EFF);
     }
     if (board_limit_w && (p == 0 || board_limit_w < p)) p = board_limit_w;

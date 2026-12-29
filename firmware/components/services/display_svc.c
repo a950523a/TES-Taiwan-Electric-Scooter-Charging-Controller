@@ -11,6 +11,7 @@
 #include "drivers/led_driver.h"
 #include "drivers/psu_driver.h"
 #include "drivers/psu_ble.h"
+#include "drivers/ccb_link.h"
 #include "drivers/adc_driver.h"
 #include "tes_protocol/tes_sm.h"
 #include "services/event_bus.h"   // for EVT_BUTTON_* enum values
@@ -135,6 +136,7 @@ typedef enum {
     MENU_ITEM_BLE_FOUND_LAST = MENU_ITEM_BLE_FOUND + PSU_BLE_FOUND_MAX - 1,
     MENU_ITEM_BLE_CTL,       // 藍牙：充電流程可以設定它的電壓電流（開啟要按兩次）
     MENU_ITEM_BLE_OUTLET,    // 藍牙：插座電流上限
+    MENU_ITEM_BLE_OUTLET110, // 藍牙：接 110 V 時的上限
     MENU_ITEM_NODE_HW,       // 節點硬體版本（INF；沒送 INF 顯示版本未知）
     MENU_ITEM_NODE_FW,       // 節點完整韌體版本（INF）
     MENU_ITEM_NODE_UID,      // 節點識別碼（INF）
@@ -175,6 +177,7 @@ static bool        s_edit_auto_start;
 static uint8_t     s_edit_lang, s_edit_anim, s_edit_ss_min, s_edit_ss_style;
 static uint8_t     s_edit_psu;            // psu_transport_t
 static uint16_t    s_edit_outlet;         // 0.1 A，0 = 不限
+static uint16_t    s_edit_outlet110;      // 0.1 A，0 = 自動（最高 16 A）
 static uint8_t     s_psu_boot;            // 開機時的連線方式 = 現在實際在跑的
 
 // 重新啟動、開啟藍牙充電控制要按兩次：第一次只是「武裝」，3 秒內再按 SETTING 才執行；移動游標就取消。
@@ -223,6 +226,7 @@ static void menu_open(void)
     s_n_found             = 0;
     s_edit_psu            = cfg->psu_transport;
     s_edit_outlet         = cfg->ble_outlet_da;
+    s_edit_outlet110      = cfg->ble_outlet110_da;
     s_edit_auto_voltage   = cfg->auto_voltage;
     s_edit_voltage        = cfg->max_voltage_01v;
     s_edit_current        = cfg->max_current_01a;
@@ -274,6 +278,10 @@ static void menu_save(void)
     if (s_edit_outlet != config_svc_get()->ble_outlet_da) {
         config_svc_set_ble_outlet(s_edit_outlet);
         psu_driver_set_ble_outlet(s_edit_outlet);
+    }
+    if (s_edit_outlet110 != config_svc_get()->ble_outlet110_da) {
+        config_svc_set_ble_outlet110(s_edit_outlet110);
+        psu_driver_set_ble_outlet110(s_edit_outlet110);
     }
     ESP_LOGI(TAG, "saved: auto_v=%d %u.%uV %u.%uA SOC=%d stop=%d stpV=%u.%u timer=%um beacon=%d",
              (int)s_edit_auto_voltage,
@@ -391,6 +399,11 @@ static void item_label(int item, char *buf, size_t bufsz)
         if (s_edit_outlet == 0)              snprintf(buf, bufsz, "%s", L("Outlet: no limit", ZH("插座上限: 不限")));
         else if (s_edit_outlet % 10)         snprintf(buf, bufsz, "%s%u.%uA", L("Outlet: ", ZH("插座上限: ")), s_edit_outlet / 10, s_edit_outlet % 10);
         else                                 snprintf(buf, bufsz, "%s%uA", L("Outlet: ", ZH("插座上限: ")), s_edit_outlet / 10);
+        break;
+    case MENU_ITEM_BLE_OUTLET110:
+        if (s_edit_outlet110 == 0)           snprintf(buf, bufsz, "%s", L("110V: auto, max 16A", ZH("110V: 自動16A")));
+        else if (s_edit_outlet110 % 10)      snprintf(buf, bufsz, "%s%u.%uA", L("110V limit: ", ZH("110V上限: ")), s_edit_outlet110 / 10, s_edit_outlet110 % 10);
+        else                                 snprintf(buf, bufsz, "%s%uA", L("110V limit: ", ZH("110V上限: ")), s_edit_outlet110 / 10);
         break;
     case MENU_ITEM_PSU_STATUS: {
         if (s_edit_psu != s_psu_boot) {      // 改了還沒重開：舊連線的狀態會讓人以為沒改到
@@ -521,7 +534,8 @@ static bool item_is_editable(int item)
             item == MENU_ITEM_SAVER         ||
             item == MENU_ITEM_SAVER_STYLE   ||
             item == MENU_ITEM_PSU_LINK      ||
-            item == MENU_ITEM_BLE_OUTLET);
+            item == MENU_ITEM_BLE_OUTLET    ||
+            item == MENU_ITEM_BLE_OUTLET110);
     // MENU_ITEM_WIFI_INFO, MENU_ITEM_ABOUT are display-only
 }
 
@@ -565,7 +579,7 @@ static bool item_is_visible(int item)
         return psu_live(PSU_TRANSPORT_BLE) && psu_ble_get().running;
     if (item >= MENU_ITEM_BLE_FOUND && item <= MENU_ITEM_BLE_FOUND_LAST)
         return psu_live(PSU_TRANSPORT_BLE) && item - MENU_ITEM_BLE_FOUND < s_n_found;
-    if (item == MENU_ITEM_BLE_CTL || item == MENU_ITEM_BLE_OUTLET)
+    if (item >= MENU_ITEM_BLE_CTL && item <= MENU_ITEM_BLE_OUTLET110)
         return psu_live(PSU_TRANSPORT_BLE) && config_svc_get()->ble_set;
     if (item >= MENU_ITEM_NODE_HW && item <= MENU_ITEM_NODE_UID) {   // 節點連著才有；版本只有送了 INF 才有
         psu_status_t pst = psu_driver_get_status();
@@ -606,6 +620,13 @@ static void rebuild_and_fix_cursor(void)
 // delta > 0 = up, delta < 0 = down
 // fine  step: |delta|=1  → 0.1 V / 0.1 A / 1 %
 // coarse step: |delta|=10 → 1 V   / 1 A   / 5 %
+// 0.1 A，整數安培 5–63；長按一次 5 A
+static uint16_t step_amps(uint16_t da, int delta)
+{
+    int a = da / 10 + (delta > 1 || delta < -1 ? delta / 2 : delta);
+    return (uint16_t)((a < 5 ? 5 : a > 63 ? 63 : a) * 10);
+}
+
 static void value_step(int item, int delta)
 {
     switch ((menu_item_id_t)item) {
@@ -702,17 +723,16 @@ static void value_step(int item, int delta)
     case MENU_ITEM_PSU_LINK:   // 上 = 下一個，下 = 上一個
         s_edit_psu = (uint8_t)((s_edit_psu + (delta > 0 ? 1 : 2)) % 3);
         break;
-    case MENU_ITEM_BLE_OUTLET: {   // 5–63 A；63 再往上是「不限」，只有短按到得了（長按會連續加）
-        bool fast = delta > 1 || delta < -1;
-        if (s_edit_outlet == 0) {
-            if (delta < 0) s_edit_outlet = 630;
-            break;
-        }
-        int a = (int)s_edit_outlet / 10 + (fast ? delta / 2 : delta);
-        if (a > 63 && !fast && s_edit_outlet >= 630) { s_edit_outlet = 0; break; }
-        s_edit_outlet = (uint16_t)((a < 5 ? 5 : a > 63 ? 63 : a) * 10);
+    case MENU_ITEM_BLE_OUTLET:   // 63 再往上是「不限」，只有短按到得了（長按會連續加）
+        if (s_edit_outlet == 0)                         s_edit_outlet = delta < 0 ? 630 : 0;
+        else if (s_edit_outlet >= 630 && delta == 1)    s_edit_outlet = 0;
+        else                                            s_edit_outlet = step_amps(s_edit_outlet, delta);
         break;
-    }
+    case MENU_ITEM_BLE_OUTLET110:   // 從「自動」按上下 = 從 16 A 開始調；5 再往下回到「自動」
+        if (s_edit_outlet110 == 0)                      s_edit_outlet110 = step_amps(CCB_OUTLET110_DEF_DA, delta);
+        else if (s_edit_outlet110 <= 50 && delta == -1) s_edit_outlet110 = 0;
+        else                                            s_edit_outlet110 = step_amps(s_edit_outlet110, delta);
+        break;
     default:
         break;
     }
@@ -1129,6 +1149,21 @@ static void render_status(const tes_snapshot_t *snap, uint32_t now)
     if (arrows) draw_arrows(31, f);
 
     // FAULT / EMERGENCY 已在前面走專屬畫面，這裡只會是正常運作狀態
+    psu_status_t ps  = psu_driver_get_status();
+    uint16_t     odd = psu_ac_odd_dv(&ps);
+    if (odd && snap->state == TES_STATE_IDLE) {
+        // 不是 110 也不是 220 V：插座或接線有問題
+        if (lang_zh()) {
+            snprintf(buf, sizeof(buf), "%s%uV", ZH("!AC電壓異常 "), odd / 10);
+            display_driver_font_zh();
+            display_driver_draw_utf8(0, 61, buf);
+        } else {
+            snprintf(buf, sizeof(buf), "!AC %uV? check outlet", odd / 10);
+            display_driver_font_small();
+            display_driver_draw_str(0, ybot, buf);
+        }
+        return;
+    }
     uint16_t over = config_svc_volt_over();
     if (over && snap->state == TES_STATE_IDLE) {
         // Auto Volt 讀到電源比這塊板的上限高：待機時用最下面一行提醒把電源調低
@@ -1732,14 +1767,15 @@ void display_svc_button(uint8_t evt)
                     go_page((menu_page_t)(MENU_PAGE_CHARGE + (actual - MENU_ITEM_GO_CHARGE)));
                 } else if (actual == MENU_ITEM_SAVE) {
                     const charger_config_t *cfg = config_svc_get();
-                    if ((s_edit_psu != cfg->psu_transport || s_edit_outlet != cfg->ble_outlet_da) && !restart_svc_allowed()) {
+                    if ((s_edit_psu != cfg->psu_transport || s_edit_outlet != cfg->ble_outlet_da ||
+                         s_edit_outlet110 != cfg->ble_outlet110_da) && !restart_svc_allowed()) {
                         note("STOP CHARGE 1st", ZH("充電中,請先停止"));   // 打開選單之後才開始充電：什麼都還沒存
                         break;
                     }
                     menu_save();
                     menu_close();
                     if (s_edit_psu != s_psu_boot) restart_svc_request(500, "oled");
-                } else if (actual >= MENU_ITEM_PSU_LINK && actual <= MENU_ITEM_BLE_OUTLET && actual != MENU_ITEM_PSU_STATUS &&
+                } else if (actual >= MENU_ITEM_PSU_LINK && actual <= MENU_ITEM_BLE_OUTLET110 && actual != MENU_ITEM_PSU_STATUS &&
                            !restart_svc_allowed()) {
                     note("STOP CHARGE 1st", ZH("充電中,請先停止"));
                 } else if (actual == MENU_ITEM_PSU_PAIR) {

@@ -2,6 +2,7 @@
 #include "drivers/netlog.h"
 #include "drivers/psu_ble.h"
 #include "hal/hal_uart.h"
+#include "platform/platform.h"
 #include "psu_link/psu_pair.h"
 #include "psu_link/psu_sess.h"
 #include "psu_link/psu_crypto_mbedtls.h"
@@ -475,7 +476,7 @@ static void espnow_recv_cb(const esp_now_recv_info_t *recv_info,
 // 只是電流變成實測。打開後才宣告可以設定，而且一定要連著、設定值確認過才准閉合主繼電器。
 
 static volatile bool s_ble_control;
-static volatile uint16_t s_ble_outlet_da = 150;
+static volatile uint16_t s_ble_outlet_da = 150, s_ble_outlet110_da;
 
 static void poll_ble(void)
 {
@@ -510,11 +511,13 @@ static void poll_ble(void)
         // 控制時 = 控制板自己回報的最大電流（0 = 沒說，只看下面的功率）；只看時不知道旋鈕開多少，不限
         s_status.i_max_ca   = ctl ? i.d.i_max_ca : 0;
         // 控制板只回報 AC 電壓，可用功率由我們算；只看時電流是使用者在控制板上設的，不收
-        uint16_t outlet = s_ble_outlet_da;
+        static ccb_ac_t ac;
+        bool ac_high = ccb_ac_high(&ac, i.d.in_v, i.d.a, platform_tick_ms());
+        uint16_t outlet = ccb_outlet_da(ac_high, s_ble_outlet_da, s_ble_outlet110_da);
         s_status.pwr_known  = ctl;
         s_status.ac_vac_dv  = (uint16_t)(i.d.in_v > 0.0f ? i.d.in_v * 10.0f + 0.5f : 0.0f);
         s_status.ac_ilim_da = outlet;
-        s_status.pmax_w     = ccb_power_w(i.d.in_v, outlet, i.d.p_limit_w);
+        s_status.pmax_w     = ccb_power_w(ac_high, outlet, i.d.p_limit_w);
         s_status.ac_src     = PSU_AC_SRC_OUTLET;
     }
     taskEXIT_CRITICAL(&s_status_mux);
@@ -532,6 +535,12 @@ esp_err_t psu_driver_start_ble(const uint8_t *addr_7, const char *password, bool
 }
 
 void psu_driver_set_ble_outlet(uint16_t da) { s_ble_outlet_da = da; }
+uint16_t psu_ac_odd_dv(const psu_status_t *s)
+{
+    return s->connected && s->ac_vac_dv && !ccb_ac_normal(s->ac_vac_dv / 10.0f) ? s->ac_vac_dv : 0;
+}
+
+void psu_driver_set_ble_outlet110(uint16_t da) { s_ble_outlet110_da = da; }
 
 void psu_driver_set_ble_control(bool on)
 {

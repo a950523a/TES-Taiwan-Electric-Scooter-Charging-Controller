@@ -42,6 +42,7 @@ static const char *TAG = "config_svc";
 #define NVS_KEY_BLE_PASS      "ble_pass"  // 不進 RAM 快取、不出現在任何 API
 #define NVS_KEY_BLE_CTL       "ble_ctl"
 #define NVS_KEY_BLE_OWN12V    "ble_own12v"
+#define NVS_KEY_BLE_OUTLET110 "ble_out110" // 接 110 V 時的插座電流上限 0.1 A，0 = 沒設
 #define NVS_KEY_BLE_OUTLET    "ble_outlet" // 插座電流上限 0.1 A
 #define NVS_KEY_DEV_NAME      "dev_name"
 #define NVS_KEY_OLED_LANG     "oled_lang"
@@ -215,6 +216,7 @@ esp_err_t config_svc_init(void)
         s_cfg.ble_own12v = (hal_nvs_get_bool(NVS_NS, NVS_KEY_BLE_OWN12V, &b) == ESP_OK) && b;
         uint32_t da;
         s_cfg.ble_outlet_da = hal_nvs_get_u32(NVS_NS, NVS_KEY_BLE_OUTLET, &da) == ESP_OK && da <= 630 ? (uint16_t)da : 150;
+        s_cfg.ble_outlet110_da = hal_nvs_get_u32(NVS_NS, NVS_KEY_BLE_OUTLET110, &da) == ESP_OK && da >= 50 && da <= 630 ? (uint16_t)da : 0;
     }
 
     {
@@ -506,6 +508,12 @@ esp_err_t config_svc_set_ble_outlet(uint16_t da)
 {
     s_cfg.ble_outlet_da = da;
     return hal_nvs_set_u32(NVS_NS, NVS_KEY_BLE_OUTLET, da);
+}
+
+esp_err_t config_svc_set_ble_outlet110(uint16_t da)
+{
+    s_cfg.ble_outlet110_da = da;
+    return hal_nvs_set_u32(NVS_NS, NVS_KEY_BLE_OUTLET110, da);
 }
 
 esp_err_t config_svc_set_ble_own12v(bool on)

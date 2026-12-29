@@ -203,6 +203,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 <div class="card">
   <div class="badge s-idle" id="badge">STANDBY</div>
   <div id="resume-note" style="display:none;color:#fb6;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
+  <div id="ac-odd" style="display:none;color:#f96;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
   <div id="volt-over" style="display:none;color:#f96;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
   <div class="row">
     <span class="lbl">輸出電壓</span>
@@ -524,10 +525,12 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span style="font-size:.85em">電源插的插座上限</span>
             <input type="number" id="ble-outlet" step="1" min="0" max="63" style="width:80px" aria-label="插座電流上限"><span>A</span>
+            <span style="font-size:.85em">接 110 V 時</span>
+            <input type="number" id="ble-outlet110" step="1" min="5" max="63" placeholder="預設 16" style="width:80px" aria-label="接 110 V 時的插座電流上限"><span>A</span>
             <button class="b-scan" onclick="bleOutlet()">儲存</button>
           </div>
           <div id="ble-pwr" style="font-size:.82em;color:#9ab;margin-top:6px;line-height:1.6"></div>
-          <div style="font-size:.75em;color:#888;margin:4px 0 14px;line-height:1.6">依實際 AC 電壓、插座上限和控制板的最大功率（只讀取，不會改）取最小的，充電時自動降低電流。一般插座填 15，專用迴路填 0（不限）。</div>
+          <div style="font-size:.75em;color:#888;margin:4px 0 14px;line-height:1.6">依插座是 110 V 或 220 V、插座上限和控制板的最大功率（只讀取，不會改）取最小的，充電時自動降低電流。一般插座填 15，專用迴路填 0（不限）。接 110 V 時最高 16 A；要用別的值就填「接 110 V 時」，留空是預設。</div>
           <div class="lbl2" style="margin-bottom:6px">電源輸出開關</div>
           <button class="b-scan" onclick="blePower(true)">開啟輸出</button>
           <button class="b-scan" id="ble-off" onclick="blePower(false)">關閉輸出</button>
@@ -1091,6 +1094,13 @@ async function poll(){
     // CP 鬆脫、電壓設定過低）根本不會產生 fault_flags，結果什麼都不顯示。
     // 現在只要有 fault_source 或 fault 旗標就顯示。
     renderFault(d);
+
+    // AC 不在 110／220 V 的正常範圍：插座或接線有問題
+    const ao=document.getElementById('ac-odd');
+    if(d.psu_ac_odd>0){
+      ao.textContent=`⚠ AC 電壓 ${d.psu_ac_odd.toFixed(0)} V 不正常（應該是 110 或 220 V）。`+'請先確認插座與接線，再充電。';
+      ao.style.display='block';
+    }else ao.style.display='none';
 
     // Auto Volt 讀到電源開得比這塊板的上限高
     const vo=document.getElementById('volt-over');
@@ -2723,6 +2733,7 @@ function renderBle(b){
   $('ble-ctl').checked=b.control;
   $('ble-own12').checked=b.own_12v;$('ble-off').disabled=!b.own_12v||!b.ready;
   const ol=$('ble-outlet');if(!ol.value&&document.activeElement!==ol)ol.value=b.outlet_a;
+  const o1=$('ble-outlet110');if(!bleO110Init){bleO110Init=true;o1.value=b.outlet110_a||'';}
   $('ble-pwr').textContent=!b.ready?'':(b.pmax_w>0?`約略可用功率 ${b.pmax_w} W`:'可用功率不限')
     +'　'+(b.board_w>0?`控制板最大功率 ${b.board_w} W`:'控制板沒有設最大功率')+'　'+(b.control?'充電時會照這個限制':'開啟下面的充電控制後才會用到');
   const tv=$('ble-tv');
@@ -2754,9 +2765,10 @@ async function bleOwn12(el){
   if(!await bleAct({action:'own_12v',on}))el.checked=!on;
 }
 
-function bleOutlet(){
-  const a=parseFloat(document.getElementById('ble-outlet').value);
-  bleAct({action:'outlet',a:isNaN(a)?-1:a});
+let bleO110Init=false;
+async function bleOutlet(){
+  const a=parseFloat(document.getElementById('ble-outlet').value),t=document.getElementById('ble-outlet110').value.trim();
+  if(await bleAct({action:'outlet',a:isNaN(a)?-1:a}))bleAct({action:'outlet110',a:t===''?0:Number(t)});   // 留空 = 預設（最高 16 A）
 }
 
 function bleTest(){

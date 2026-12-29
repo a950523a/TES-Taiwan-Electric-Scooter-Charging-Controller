@@ -424,6 +424,7 @@ static esp_err_t handle_get_status(httpd_req_t *req)
             // 電流、功率、電量來自讀值不準的電源（藍牙控制板）：畫面標「約略」（2026-12-27）
             cJSON_AddBoolToObject(root, "psu_approx",       psu_st.approx);
         }
+        cJSON_AddNumberToObject(root, "psu_ac_odd", psu_ac_odd_dv(&psu_st) / 10.0);   // AC 電壓異常（V），0 = 正常
         // 電源節點回報的 AC 輸入與可用功率（PWR）。沒收到就不放，網頁與 App 看欄位在不在
         if (psu_st.connected && psu_st.pwr_known) {
             cJSON_AddNumberToObject(root, "psu_ac_v",       psu_st.ac_vac_dv / 10.0);
@@ -2135,6 +2136,7 @@ static esp_err_t handle_get_psu_ble(httpd_req_t *req)
     cJSON_AddBoolToObject  (o, "control",   cfg->ble_control);
     cJSON_AddBoolToObject  (o, "own_12v",   cfg->ble_own12v);
     cJSON_AddNumberToObject(o, "outlet_a",  cfg->ble_outlet_da / 10.0);
+    cJSON_AddNumberToObject(o, "outlet110_a", cfg->ble_outlet110_da / 10.0);   // 0 = 沒另外設定（最高 16 A）
     cJSON_AddBoolToObject  (o, "scanning",  i.scanning);
     cJSON_AddNumberToObject(o, "state",     i.state);        // psu_ble_state_t
     cJSON_AddNumberToObject(o, "err",       i.err);          // ccb_err_t
@@ -2151,7 +2153,9 @@ static esp_err_t handle_get_psu_ble(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "in_v",   i.d.in_v);
         cJSON_AddNumberToObject(o, "in_a",   i.d.in_a);
         cJSON_AddBoolToObject  (o, "output_off", ccb_output_off(i.d.board_state));
-        cJSON_AddNumberToObject(o, "pmax_w", ccb_power_w(i.d.in_v, cfg->ble_outlet_da, i.d.p_limit_w));   // 0 = 不限
+        psu_status_t ps = psu_driver_get_status();
+        cJSON_AddNumberToObject(o, "outlet_use_a", ps.ac_ilim_da / 10.0);   // 現在的插座（110／220 V）用的上限，0 = 不限
+        cJSON_AddNumberToObject(o, "pmax_w", ps.pmax_w);                    // 0 = 不限
         cJSON_AddStringToObject(o, "board",  ccb_state_text(i.d.board_state));
     }
     if (i.d.info_known) cJSON_AddNumberToObject(o, "fw", i.d.fw_x100 / 100.0);
@@ -2245,12 +2249,14 @@ static const char *psu_ble_action(const cJSON *in)
         psu_ble_power(cJSON_IsTrue(on));
         return NULL;
     }
-    if (!strcmp(act, "outlet")) {
+    bool o110 = !strcmp(act, "outlet110");   // 0 = 回到預設（最高 16 A）
+    if (o110 || !strcmp(act, "outlet")) {
         const cJSON *a = cJSON_GetObjectItem(in, "a");
         if (!cJSON_IsNumber(a) || !(a->valuedouble == 0 || (a->valuedouble >= 5 && a->valuedouble <= 63))) return "outlet out of range";
         uint16_t da = (uint16_t)(a->valuedouble * 10.0 + 0.5);
-        if (config_svc_set_ble_outlet(da) != ESP_OK) return "save failed";
-        psu_driver_set_ble_outlet(da);
+        if ((o110 ? config_svc_set_ble_outlet110(da) : config_svc_set_ble_outlet(da)) != ESP_OK) return "save failed";
+        if (o110) psu_driver_set_ble_outlet110(da);
+        else      psu_driver_set_ble_outlet(da);
         return NULL;
     }
     if (!strcmp(act, "test")) {

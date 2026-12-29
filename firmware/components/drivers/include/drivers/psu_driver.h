@@ -99,6 +99,8 @@ esp_err_t    psu_driver_init        (void);
 void         psu_driver_poll        (void);   // 非阻塞，由 task_hal_poll 每 tick（10 ms）呼叫
 void         psu_driver_set_voltage (float v);
 void         psu_driver_set_current (float a);
+// AC 電壓不在 110 或 220 V 的正常範圍：回報那個電壓（0.1 V），正常或沒讀到 = 0。只用來提醒，不擋充電
+uint16_t psu_ac_odd_dv(const psu_status_t *s);
 psu_status_t psu_driver_get_status  (void);
 
 // 電源節點現在能給的電流上限（0.1 A），0 = 節點沒給任何上限資訊（照舊用最大電流設定）。
@@ -147,6 +149,7 @@ psu_pair_info_t psu_driver_pair_info(void);
 // 藍牙：開機時選了這種連線方式就呼叫（取代 psu_driver_set_transport）。addr_7 = NULL 表示還沒選裝置
 esp_err_t psu_driver_start_ble(const uint8_t *addr_7, const char *password, bool control);
 void      psu_driver_set_ble_control(bool on);
+void      psu_driver_set_ble_outlet110(uint16_t da); // 接 110 V 時的上限，0 = 沒另外設定（最高 16 A）
 void      psu_driver_set_ble_outlet (uint16_t da);   // 插座電流上限 0.1 A，0 = 不限；啟動前後都可以呼叫
 
 // 無線（ESP-NOW、藍牙）專用：是否已有已配對／選好的裝置（transport=UART 時永遠回傳 false）

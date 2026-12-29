@@ -348,6 +348,7 @@ void app_main(void)
             char pass[33];
             config_svc_get_ble_pass(pass);
             psu_driver_set_ble_outlet(cfg->ble_outlet_da);
+            psu_driver_set_ble_outlet110(cfg->ble_outlet110_da);
             r = psu_driver_start_ble(cfg->ble_set ? cfg->ble_addr : NULL, pass, cfg->ble_control);
             memset(pass, 0, sizeof pass);
         } else {

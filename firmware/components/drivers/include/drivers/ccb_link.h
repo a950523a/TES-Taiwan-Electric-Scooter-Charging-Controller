@@ -106,9 +106,19 @@ size_t ccb_tick       (ccb_t *c, uint32_t now_ms, uint8_t *out);
 uint16_t ccb_quantize_i(const ccb_data_t *d, uint16_t i_ca);
 uint16_t ccb_quantize_v(const ccb_data_t *d, uint16_t v_cv);   // 0 = 低於控制板下限，不能設
 
-// 可用功率（W，DC 輸出）：AC 電壓 × 插座電流上限 × 效率，和控制板設定的最大功率取小。0 = 兩個都不限
-// outlet_da：插座電流上限 0.1 A，0 = 專用迴路不限。AC 電壓讀不到時當 110 V 算（往少的方向）
-uint16_t ccb_power_w(float in_v, uint16_t outlet_da, uint16_t board_limit_w);
+// AC 是 220 V 插座嗎（false = 110 V，或讀不到、或電壓異常偏低）。充電中只會從 true 變 false
+typedef struct { bool high, low; uint32_t low_ms; } ccb_ac_t;   // 全 0 = 還不知道
+bool ccb_ac_high(ccb_ac_t *t, float in_v, float out_a, uint32_t now_ms);
+bool ccb_ac_normal(float in_v);   // 在 110 或 220 V 的正常範圍內
+
+// 可用功率（W，DC 輸出）：110 或 220 V（用讀到的 AC 電壓分辨）× 插座電流上限 × 效率，和控制板設定的最大功率取小。0 = 兩個都不限
+// outlet_da：插座電流上限 0.1 A，0 = 專用迴路不限
+uint16_t ccb_power_w(bool ac_high, uint16_t outlet_da, uint16_t board_limit_w);
+
+// 實際用的插座上限（0.1 A，0 = 不限）。220 V 用 outlet_da。110 V（和讀不到電壓時）：
+// 使用者設了 outlet110_da 就照它，沒設（0）= outlet_da 但最高 CCB_OUTLET110_DEF_DA
+#define CCB_OUTLET110_DEF_DA 160
+uint16_t ccb_outlet_da(bool ac_high, uint16_t outlet_da, uint16_t outlet110_da);
 
 bool ccb_name_supported(const char *name);
 const char *ccb_state_text(uint8_t board_state);   // 控制板狀態碼的中文說明

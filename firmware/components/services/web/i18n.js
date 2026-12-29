@@ -36,7 +36,8 @@
     '自動功率判定': 'Automatic power limit',
     '電源插的插座上限': 'Outlet limit for the supply',
     '插座電流上限': 'Outlet current limit',
-    '依實際 AC 電壓、插座上限和控制板的最大功率（只讀取，不會改）取最小的，充電時自動降低電流。一般插座填 15，專用迴路填 0（不限）。': 'Uses the lowest of the outlet power (measured AC voltage × outlet limit) and the board\'s maximum power (read only, never changed), and lowers the charging current to match. 15 for an ordinary outlet, 0 for a dedicated circuit (no limit).',
+    '依插座是 110 V 或 220 V、插座上限和控制板的最大功率（只讀取，不會改）取最小的，充電時自動降低電流。一般插座填 15，專用迴路填 0（不限）。接 110 V 時最高 16 A；要用別的值就填「接 110 V 時」，留空是預設。': 'Uses the lowest of the outlet power (110 or 220 V × outlet limit) and the board\'s maximum power (read only, never changed), and lowers the charging current to match. 15 for an ordinary outlet, 0 for a dedicated circuit (no limit). On 110 V the limit is at most 16 A; enter a value under "On 110 V" to use another one, leave it empty for the default.',
+    '接 110 V 時': 'On 110 V', '預設 16': 'default 16', '接 110 V 時的插座電流上限': 'Outlet limit on 110 V',
     '約略可用功率 {} W': 'Approx. available power {} W',
     '(約略)': '(approx.)', '（約略）': ' (approx.)', '約略 ': 'approx. ', '約略電流': 'Approx. current',
     '約略：電流是藍牙控制板的實際讀值，沒那麼準': 'Approx.: the current is an actual reading from the Bluetooth board, but not a precise one',
@@ -151,6 +152,8 @@
     '◼ 停止充電': '◼ Stop charging', 'WiFi 狀態': 'WiFi', 'IP 位址': 'IP address', '主機名稱': 'Hostname',
     'PSU 電源': 'PSU', '📶 切換手機 WiFi': '📶 Switch phone WiFi', '充電電壓 / 停止電壓': 'Voltage / stop voltage',
     '(預估)': '(estimated)', '已充入 / 目標': 'Delivered / target', '已充時間': 'Charged for',
+    '⚠ AC 電壓 {} V 不正常（應該是 110 或 220 V）。': '⚠ AC voltage {} V is not normal (it should be 110 or 220 V). ',
+    '請先確認插座與接線，再充電。': 'Check the outlet and the wiring before charging.',
     '⚠ 電源電壓 {} V，超過這塊板的上限 {} V。': '⚠ PSU voltage {} V is above this board\'s limit of {} V.',
     '這塊板量不準更高的電壓，最大電壓只會用到上限——請把電源調低到上限以下。':
       'This board cannot measure higher voltages and caps Max Voltage at the limit — turn the PSU down below it.',

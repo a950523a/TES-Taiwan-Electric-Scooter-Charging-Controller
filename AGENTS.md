@@ -849,7 +849,7 @@ categories plus Save & Exit / Cancel; every setting lives in a category:
 **PSU connection from the buttons (2026-12-29, the user could not change it without the web page).** Same setters and the same "not while charging" rule as the web.
 Link type (UART / ESP-NOW / Bluetooth) is applied by the top-level Save, which then reads 儲存並重新啟動 and restarts. ESP-NOW: 配對電源 opens the pairing screen.
 Bluetooth: search, pick a device, enter its password (digits only, max 8, prefilled `0000`; a password with letters needs the web page), charge control (ON takes
-two presses; a new device or password turns it off), outlet limit. The search, password and control rows act at once; the outlet limit waits for Save.
+two presses; a new device or password turns it off), outlet limit, limit on 110 V. The search, password and control rows act at once; the outlet limit waits for Save.
 Not on the OLED on purpose: output on/off, the 12 V setting, set-point test, removing a device. Checked only with the screen harness, not on hardware.
 
 Each page starts with `< 返回 / < Back`; **long-press SETTING inside a page also goes back**. Entering a page puts
@@ -907,9 +907,13 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
 - **Only two commands are ever written: `A8` (voltage + current) and `A6` (output on/off, by hand only)** (user's decision, 2026-12-26). Never the
   power limit, calibration or any other board setting; the test fails on any other command. **Off is refused unless `ble_own12v` is set**: on today's
   hardware the charger's 12 V comes from this output, so off cuts the charger itself. Output off also counts as `psu_not_ready`. The board's maximum power is read (`FF` float 11) and only used.
-- **Automatic power** (same rule as LianMing's `$PWR`): `ccb_power_w()` = min(AC V as measured, at most 110/220) × outlet limit × 0.92, and the
+- **Automatic power**: `ccb_power_w()` = 110 or 220 V × outlet limit × 0.92 (the AC reading only picks the band; author, 2026-12-29: a reading that sags
+  under load must not lower the power). `ccb_ac_high()`: normal range = nominal ± 10 % (author, 2026-12-29): 198–242 V = 220, anything else counts as 110. No extra allowance under load: a bigger drop means thin wire or a hot contact.
+  Under load it only goes from 220 to 110, after 5 s in a row below the range, and back up with no output current. Outside 99–121 / 198–242 V `/status` `psu_ac_odd` carries the voltage: warning on the web page, the app and the OLED (standby); charging is not blocked. So at a sagging outlet the real AC current is above the limit, at most 1.11 × at 198 V. Also min with the
   board's maximum power; AC unreadable = 110 V. Reported in `psu_status_t.pmax_w`, so `psu_driver_current_cap_01a()` lowers the current as for
   the other supplies. Only with control on. Outlet limit: NVS `ble_outlet`, default 15 A, 0 = none, set with `POST /psu/ble {action:"outlet",a}`.
+  **On 110 V (or AC out of range / unreadable) at most 16 A unless the user sets another value (author, 2026-12-29):** `ccb_outlet_da()`, NVS `ble_out110` (0 = not set: the outlet limit,
+  capped at 16 A; 5–63 A = used as entered), `{action:"outlet110",a}`; `GET /psu/ble` `outlet110_a`, `outlet_use_a`.
 - **Readings from this board are labelled 「約略」, never 「預估」** (author, 2026-12-27): they are real measurements, only not precise. `psu_status_t.approx` → `psu_approx`
   in `/status` and MQTT; stored as `energy_estimated` = 2, `BATT_F_APPROX`, `approx_sessions`. Applies to the current and everything computed from it (power, Wh, Ah,
   battery capacity, resistance, available power). Output voltage is our own ADC, so it has no label. The OLED has no room: `~` in front of the number.

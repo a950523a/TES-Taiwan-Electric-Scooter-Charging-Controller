@@ -57,6 +57,7 @@ typedef struct {
     char        ble_name[24];
     bool        ble_own12v;           // 控制器的 12 V 不是從這台電源來：才准關閉電源輸出。預設 false
     uint16_t    ble_outlet_da;        // 電源插的插座電流上限 0.1 A，0 = 不限。預設 15 A
+    uint16_t    ble_outlet110_da;     // 接 110 V 時的上限 0.1 A，0 = 沒另外設定（最高 16 A）
     bool        ble_control;          // 充電流程可以設定它的電壓電流。預設 false
     // ── OLED 顯示（2026-10-17）────────────────────────────────────────────
     uint8_t     oled_lang;            // OLED_LANG_ZH / OLED_LANG_EN
@@ -118,6 +119,7 @@ void      config_svc_get_ble_pass      (char out[33]);
 esp_err_t config_svc_set_ble           (const uint8_t *addr_7, const char *name, const char *pass);
 esp_err_t config_svc_set_ble_control   (bool on);
 esp_err_t config_svc_set_ble_outlet    (uint16_t da);
+esp_err_t config_svc_set_ble_outlet110 (uint16_t da);
 esp_err_t config_svc_set_ble_own12v    (bool on);
 bool      config_svc_get_psu_ltk       (uint8_t ltk_32[32]);
 // 配對完成：MAC 與金鑰一起寫入，transport 設為 ESP-NOW
