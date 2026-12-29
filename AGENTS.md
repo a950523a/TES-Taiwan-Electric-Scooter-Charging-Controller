@@ -1482,7 +1482,7 @@ a fault stop reads "充電槍鬆脫" rather than a bare "故障".
 
 One record per charge, grouped by the battery's own ID, to see how a battery ages. **Display only: never
 feed it into charging decisions.** The data comes from frames outside the standard (`vehicle_ext`), decoded
-from one real vehicle, so the meaning is inferred: 0x623 + 0x624 = 16 ASCII bytes of ID, 0x625 = pack voltage
+from real vehicles. 0x623 + 0x624 = 16 ASCII bytes: the battery's ID, not the vehicle's (confirmed by the author, 2026-12-29). The rest is inferred: 0x625 = pack voltage
 (bytes 1–2, LE, 0.1 V), last two digits of the highest / lowest cell mV (bytes 4 / 5), temperature (byte 6).
 A vehicle without them, or whose 0x625 differs from our output voltage by > 6 V for 5 s, gets no record.
 
