@@ -713,6 +713,11 @@ assets, the Home Assistant (ESPHome) switch (off by default), vehicle CAN conten
 relay no longer opening for 10 ms on PRE_CHARGE -> CHARGING. Checked with a real vehicle on V1.3 the same day: start,
 one relay closing, charging, CAN extras. Not checked by then: the end of a session, a real Home Assistant.
 
+**v3.8.0 (2026-12-29):** the Bluetooth control board as a PSU (off unless selected), automatic pause and resume for it, per-battery charge
+records (Beta), the vehicle's own stop at 100 % counts as complete, 0x509 rated power follows the settings, the `i2c_master` driver, and a
+crash record in `/hw.json`. In the PC simulator the 12 scenarios for the other supplies give line-by-line the same output as v3.7.0's state machine.
+Not seen on a vehicle: the OLED pause screens and the completion screen after a charge to 100 %; also open is the list at the end of the Bluetooth section.
+
 Pushing `main` deploys GitHub Pages, which republishes `tes_charger_flash.bin` on the public first-flash tool,
 so a push is what puts a release in front of users. **`main` carries firmware only** (hardware left this repo
 2026-10-04, see **Hardware**). Never fast-forward `main` to `dev` — merge with a merge commit.
