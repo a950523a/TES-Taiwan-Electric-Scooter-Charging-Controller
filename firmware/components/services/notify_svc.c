@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -192,6 +193,11 @@ static void live_tick(void)
 
     uint16_t v01 = (uint16_t)(snap.output_voltage * 10.0f + 0.5f);
     if (snap.state != TES_STATE_CHARGING) {
+        // 自動續充的空檔（等待、重新握手）：同一次充電，進度通知留著
+        extern _Atomic uint32_t g_slow_retry;
+        uint32_t rt = atomic_load(&g_slow_retry);
+        if ((rt >> 24) || ((rt & 0xFFFFu) && (snap.state == TES_STATE_PARAM_EXCHANGE || snap.state == TES_STATE_PRE_CHARGE)))
+            return;
         if (s_live.active) {
             snprintf(data, sizeof data, "{\"k\":\"live_end\",\"id\":\"%s\",\"r\":%u}",
                      cfg.device_id, (unsigned)snap.stop_reason);
@@ -264,6 +270,9 @@ void task_notify(void *arg)
         // 清掉（防止拿上一輪的 0x500 重新開始，不能動），這裡再讀快照就是 0 —— 和下面的時長同一個坑。
         // 事件帶著轉換那一拍的 SOC；0 代表沒收到 0x501，不蓋掉之前記的
         if (evt.payload[1] != 0 && (was_charging || new_state == TES_STATE_CHARGING)) last_soc = evt.payload[1];
+        // 自動續充的中斷（payload[2]）：整段算一次充電，不送故障，也不清掉「充電中」。
+        // 續充進入 CHARGING 時 was_charging 還在，所以也不會再送一次「充電開始」
+        if (evt.payload[2]) continue;
         bool started  = (new_state == TES_STATE_CHARGING && !was_charging);
         bool finished = (new_state == TES_STATE_IDLE && was_charging);
         uint32_t secs = 0;

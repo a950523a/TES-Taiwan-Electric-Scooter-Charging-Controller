@@ -1,6 +1,7 @@
 ﻿#include "services/mqtt_svc.h"
 #include "services/event_bus.h"
 #include "services/config_svc.h"
+#include "drivers/psu_driver.h"
 #include "tes_protocol/tes_sm.h"
 #include "tes_protocol/tes_types.h"
 #include "mqtt_client.h"
@@ -65,7 +66,7 @@ static int build_status_json(char *buf, size_t len)
     }
     return snprintf(buf, len,
         "{\"state\":\"%s\",\"voltage\":%.1f,\"current\":%.1f,"
-        "\"power_w\":%.1f,\"energy_wh\":%.2f,\"psu_connected\":%s,"
+        "\"power_w\":%.1f,\"energy_wh\":%.2f,\"psu_connected\":%s,\"psu_approx\":%s,"
         "\"soc\":%d,\"target_soc\":%d,"
         "\"elapsed_seconds\":%lu,\"remaining_seconds\":%lu,"
         "\"fault\":%s,\"charge_complete\":%s,\"timer_running\":%s,"
@@ -74,6 +75,7 @@ static int build_status_json(char *buf, size_t len)
         snap.output_voltage, snap.output_current,
         snap.output_voltage * snap.output_current, snap.energy_wh,
         snap.psu_connected   ? "true" : "false",
+        psu_driver_get_status().approx ? "true" : "false",   // 藍牙控制板的讀值：App 標「約略」
         (int)snap.soc, (int)snap.target_soc,
         (unsigned long)snap.elapsed_seconds,
         (unsigned long)snap.remaining_seconds,
@@ -108,7 +110,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
             ESP_LOGI(TAG, "remote command disabled — status publish only");
         }
         {
-            char buf[448];
+            char buf[480];
             build_status_json(buf, sizeof(buf));
             esp_mqtt_client_publish(evt->client, s_topic_status, buf, 0, 0, 1);
         }
@@ -226,7 +228,7 @@ void task_mqtt(void *arg)
 
         if (!atomic_load(&s_mqtt_connected)) continue;
 
-        char buf[448];
+        char buf[480];
         build_status_json(buf, sizeof(buf));
         esp_mqtt_client_publish(s_client, s_topic_status, buf, 0, 0, 1);
     }

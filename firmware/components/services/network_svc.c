@@ -21,6 +21,9 @@
 #include "services/network_svc.h"
 #include "services/config_svc.h"
 #include "drivers/psu_driver.h"
+#include "drivers/psu_ble.h"
+#include "services/crash_rec.h"
+#include "hal/hal_i2c.h"
 #include "drivers/netlog.h"
 #include "drivers/adc_driver.h"
 #include "services/event_bus.h"
@@ -28,6 +31,7 @@
 #include "services/notify_svc.h"
 #include "services/push_svc.h"
 #include "services/log_svc.h"
+#include "services/battery_log.h"
 #include "services/trace_svc.h"
 #include "services/vehicle_ext.h"
 #include "services/scheduler_svc.h"
@@ -347,6 +351,15 @@ static esp_err_t handle_get_status(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "fault_ctx_a",       snap.fault_ctx_a);    // 意義依 fault_source
     cJSON_AddNumberToObject(root, "fault_ctx_b",       snap.fault_ctx_b);
     cJSON_AddNumberToObject(root, "stop_reason",       snap.stop_reason);    // stop_reason_t
+    {   // 電源降太慢被車子中止，自動用較低電流續充（slow_retry.h）
+        extern _Atomic uint32_t g_slow_retry;
+        uint32_t v = atomic_load(&g_slow_retry);
+        if (v) {
+            cJSON_AddNumberToObject(root, "resume_cap",    (v & 0xFFFFu) / 10.0);
+            cJSON_AddNumberToObject(root, "resume_count",  (v >> 16) & 0xFFu);
+            cJSON_AddNumberToObject(root, "resume_wait_s", v >> 24);
+        }
+    }
     cJSON_AddBoolToObject  (root, "wifi_connected",    s_connected);
     cJSON_AddStringToObject(root, "ip",                s_ip_str);
     cJSON_AddStringToObject(root, "sta_ssid",          s_connected ? s_sta_ssid : "");
@@ -389,7 +402,7 @@ static esp_err_t handle_get_status(httpd_req_t *req)
             if (psu_st.connected && psu_st.caps_known) {
                 cJSON *n = cJSON_CreateObject();
                 cJSON_AddStringToObject(n, "kind", "psu");
-                cJSON_AddStringToObject(n, "link", cfg_snap->psu_transport ? "espnow" : "uart");
+                cJSON_AddStringToObject(n, "link", cfg_snap->psu_transport == 2 ? "ble" : cfg_snap->psu_transport ? "espnow" : "uart");
                 cJSON_AddNumberToObject(n, "type", psu_st.node_type);
                 cJSON_AddNumberToObject(n, "fw_code", psu_st.fw_ver);
                 cJSON_AddBoolToObject  (n, "info_known", psu_st.info_known);
@@ -408,6 +421,8 @@ static esp_err_t handle_get_status(httpd_req_t *req)
             bool i_reported = psu_st.connected && psu_st.caps_known && (psu_st.caps & PSU_CAP_REPORT_I);
             cJSON_AddBoolToObject(root, "current_measured", i_reported && !g_isense_suspect);
             cJSON_AddBoolToObject(root, "isense_suspect",   g_isense_suspect);
+            // 電流、功率、電量來自讀值不準的電源（藍牙控制板）：畫面標「約略」（2026-12-27）
+            cJSON_AddBoolToObject(root, "psu_approx",       psu_st.approx);
         }
         // 電源節點回報的 AC 輸入與可用功率（PWR）。沒收到就不放，網頁與 App 看欄位在不在
         if (psu_st.connected && psu_st.pwr_known) {
@@ -886,7 +901,7 @@ static esp_err_t handle_post_config(httpd_req_t *req)
     item = cJSON_GetObjectItem(root, "psu_transport");
     if (cJSON_IsNumber(item)) {
         int t = item->valueint;
-        if (t == 0 || t == 1) { new_psu_transport = (uint8_t)t; psu_transport_changed = true; }
+        if (t >= 0 && t <= 2) { new_psu_transport = (uint8_t)t; psu_transport_changed = true; }
     }
 
     // OLED 顯示設定：四個值一起存，沒送的沿用目前值；範圍外的不採用
@@ -1328,7 +1343,8 @@ static esp_err_t handle_get_history(httpd_req_t *req)
         cJSON_AddNumberToObject(obj, "start_epoch",      rec[i].start_epoch);
         cJSON_AddNumberToObject(obj, "duration_s",       b->duration_s);
         cJSON_AddNumberToObject(obj, "energy_wh",        (double)b->energy_wh);
-        cJSON_AddBoolToObject  (obj, "energy_estimated", b->energy_estimated);
+        cJSON_AddBoolToObject  (obj, "energy_estimated", b->energy_estimated == 1);
+        cJSON_AddBoolToObject  (obj, "energy_approx",    b->energy_estimated == 2);
         if (rec[i].ah >= 0.0f)   // 2026-10-22 前的紀錄沒有 Ah：不送這個欄位，畫面就只顯示 kWh
             cJSON_AddNumberToObject(obj, "ah",           (double)rec[i].ah);
         cJSON_AddNumberToObject(obj, "stop_voltage_v",   (double)b->stop_voltage_v);
@@ -1338,6 +1354,21 @@ static esp_err_t handle_get_history(httpd_req_t *req)
         cJSON_AddNumberToObject(obj, "session_id",       b->session_id);
         cJSON_AddNumberToObject(obj, "fault_source",     b->fault_source);
         cJSON_AddNumberToObject(obj, "fault_ctx_a",      b->fault_ctx_a);
+        // 途中自動續充過才有：哪裡停、為什麼停（pause_log.h）
+        charge_pause_t ps[PAUSE_MAX];
+        uint8_t np = log_svc_get_pauses(b->session_id, ps);
+        cJSON *pa = np ? cJSON_AddArrayToObject(obj, "pauses") : NULL;
+        for (uint8_t k = 0; pa && k < np; k++) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddNumberToObject(o, "t",     ps[k].t_s);
+            cJSON_AddNumberToObject(o, "gap",   ps[k].gap_s);
+            cJSON_AddNumberToObject(o, "soc",   ps[k].soc);
+            cJSON_AddNumberToObject(o, "req",   ps[k].req_01a / 10.0);
+            cJSON_AddNumberToObject(o, "cur",   ps[k].cur_01a / 10.0);
+            cJSON_AddNumberToObject(o, "fault", ps[k].fault & (uint8_t)~PAUSE_OWN_STOP);
+            if (ps[k].fault & PAUSE_OWN_STOP) cJSON_AddTrueToObject(o, "own");   // 充電樁自己先停的
+            cJSON_AddItemToArray(pa, o);
+        }
         cJSON_AddItemToArray(arr, obj);
     }
 
@@ -1382,6 +1413,7 @@ static esp_err_t handle_get_energy(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "est_wh",       (double)m->est_wh);
         cJSON_AddNumberToObject(o, "sessions",     m->sessions);
         cJSON_AddNumberToObject(o, "est_sessions", m->est_sessions);
+        cJSON_AddNumberToObject(o, "approx_sessions", m->approx_sessions);
         cJSON_AddNumberToObject(o, "ah",           (double)m->ah);
         cJSON_AddNumberToObject(o, "ah_sessions",  m->ah_sessions);   // ≠ sessions：這個月的 Ah 不完整
         cJSON_AddItemToArray(arr, o);
@@ -1785,6 +1817,94 @@ static const httpd_uri_t s_uri_post_notify_test = {
     .uri = "/notify/test", .method = HTTP_POST, .handler = handle_post_notify_test
 };
 
+// ── GET /battery、POST /battery ───────────────────────────────────────────────
+// 每顆電池的充電紀錄（battery_log.h）。cur = 這輪（或上一輪）認到的電池編號；sessions 由舊到新，
+// cap_ah／r_mohm 沒有 = 沒算出來；meas=false = 電流用設定值估的；warn 1 = 內阻變大、2 = 壓差變大。
+// POST {"id":"…","rated_ah":36}：填額定容量，0 = 清掉
+
+static double num_1(uint32_t v, double div) { return v / div; }
+
+static esp_err_t handle_get_battery(httpd_req_t *req)
+{
+    static batt_book_t b;        // 700 bytes，理由同 /history
+    char cur[BATT_ID_LEN];
+    battery_log_get(&b, cur);
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "cur", cur);
+    cJSON *arr = cJSON_AddArrayToObject(root, "batteries");
+    for (int k = 0; k < b.n_batt; k++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "id",       b.batt[k].id);
+        cJSON_AddNumberToObject(o, "rated_ah", num_1(b.batt[k].rated_10, 10));
+        cJSON_AddNumberToObject(o, "warn",     batt_book_warn(&b, k));
+        cJSON *ss = cJSON_AddArrayToObject(o, "sessions");
+        for (int i = 0; i < b.n_rec; i++) {
+            const batt_rec_t *r = &b.rec[i];
+            if (r->batt != k) continue;
+            cJSON *s = cJSON_CreateObject();
+            cJSON_AddNumberToObject(s, "start_epoch", r->start_epoch);
+            cJSON_AddNumberToObject(s, "soc0",   r->soc0);
+            cJSON_AddNumberToObject(s, "soc1",   r->soc1);
+            cJSON_AddNumberToObject(s, "ah",     num_1(r->ah_100, 100));
+            if (r->cap_10)    cJSON_AddNumberToObject(s, "cap_ah", num_1(r->cap_10, 10));
+            if (r->rcell_100) cJSON_AddNumberToObject(s, "r_mohm", num_1(r->rcell_100, 100));
+            cJSON_AddNumberToObject(s, "dv_mv",  r->dv_max);
+            cJSON_AddNumberToObject(s, "dv_soc", r->dv_soc);
+            cJSON_AddNumberToObject(s, "temp",   r->temp_max);
+            cJSON_AddBoolToObject  (s, "meas",   (r->flags & BATT_F_MEASURED) != 0);
+            cJSON_AddBoolToObject  (s, "approx", (r->flags & BATT_F_APPROX) != 0);
+            cJSON_AddItemToArray(ss, s);
+        }
+        cJSON_AddItemToArray(arr, o);
+    }
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    if (!json) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "json alloc");
+        return ESP_FAIL;
+    }
+    httpd_resp_sendstr(req, json);
+    free(json);
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_get_battery = {
+    .uri = "/battery", .method = HTTP_GET, .handler = handle_get_battery
+};
+
+static esp_err_t handle_post_battery(httpd_req_t *req)
+{
+    if (!csrf_ok(req)) return ESP_FAIL;
+    char buf[96];
+    int len = req->content_len < sizeof(buf) - 1 ? (int)req->content_len : (int)sizeof(buf) - 1;
+    int got = 0;
+    while (got < len) {
+        int r = httpd_req_recv(req, buf + got, len - got);
+        if (r <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body"); return ESP_FAIL; }
+        got += r;
+    }
+    buf[got] = '\0';
+    cJSON *in = cJSON_Parse(buf);
+    const cJSON *id = in ? cJSON_GetObjectItem(in, "id") : NULL;
+    const cJSON *ah = in ? cJSON_GetObjectItem(in, "rated_ah") : NULL;
+    bool ok = cJSON_IsString(id) && batt_id_ok(id->valuestring) && cJSON_IsNumber(ah) &&
+              (ah->valuedouble == 0 || (ah->valuedouble >= 1 && ah->valuedouble <= 500));
+    bool saved = ok && battery_log_set_rated(id->valuestring, (uint16_t)(ah->valuedouble * 10 + 0.5));
+    cJSON_Delete(in);
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    if (!saved) httpd_resp_set_status(req, ok ? "500 Internal Server Error" : "400 Bad Request");
+    httpd_resp_sendstr(req, saved ? "{\"ok\":true}" : ok ? "{\"ok\":false,\"error\":\"save failed\"}"
+                                                       : "{\"ok\":false,\"error\":\"need id and rated_ah 1-500 (0 = clear)\"}");
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_post_battery = {
+    .uri = "/battery", .method = HTTP_POST, .handler = handle_post_battery
+};
+
 // ── POST /push、GET /push ─────────────────────────────────────────────────────
 // 手機 App 管理推播：
 //   {"op":"add","token":"ExponentPushToken[...]","name":"Galaxy S26 Ultra","lang":"en"}
@@ -1984,6 +2104,199 @@ static esp_err_t handle_post_psu_pair_confirm(httpd_req_t *req)
 
 static const httpd_uri_t s_uri_post_psu_pair_confirm = {
     .uri = "/psu/pair/confirm", .method = HTTP_POST, .handler = handle_post_psu_pair_confirm
+};
+
+// ── GET / POST /psu/ble（藍牙電源控制板，2026-12-26）────────────────────────────
+// 裝置用 14 位十六進位的 id 指定（位址類型＋位址）。密碼只寫入 NVS：不寫 log、任何回應都不帶。
+
+static void ble_id(const uint8_t a[7], char out[15])
+{
+    for (int i = 0; i < 7; i++) snprintf(out + i * 2, 3, "%02x", a[i]);
+}
+
+static bool ble_id_parse(const char *s, uint8_t a[7])
+{
+    if (!s || strlen(s) != 14 || strspn(s, "0123456789abcdef") != 14) return false;
+    for (int i = 0; i < 7; i++) {
+        char h[3] = { s[i * 2], s[i * 2 + 1], 0 };
+        a[i] = (uint8_t)strtoul(h, NULL, 16);
+    }
+    return true;
+}
+
+static esp_err_t handle_get_psu_ble(httpd_req_t *req)
+{
+    const charger_config_t *cfg = config_svc_get();
+    psu_ble_info_t i = psu_ble_get();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject  (o, "running",   i.running);      // false = 要先選藍牙、儲存、重開機
+    cJSON_AddBoolToObject  (o, "selected",  cfg->ble_set);
+    cJSON_AddStringToObject(o, "name",      cfg->ble_name);
+    cJSON_AddBoolToObject  (o, "control",   cfg->ble_control);
+    cJSON_AddBoolToObject  (o, "own_12v",   cfg->ble_own12v);
+    cJSON_AddNumberToObject(o, "outlet_a",  cfg->ble_outlet_da / 10.0);
+    cJSON_AddBoolToObject  (o, "scanning",  i.scanning);
+    cJSON_AddNumberToObject(o, "state",     i.state);        // psu_ble_state_t
+    cJSON_AddNumberToObject(o, "err",       i.err);          // ccb_err_t
+    cJSON_AddBoolToObject  (o, "ready",     i.ready);
+    cJSON_AddBoolToObject  (o, "target_ok", i.target_ok);
+    cJSON_AddBoolToObject  (o, "testing",   i.testing);
+    cJSON_AddNumberToObject(o, "rssi",      i.rssi);
+    cJSON_AddNumberToObject(o, "conns",     i.n_conn);
+    cJSON_AddNumberToObject(o, "writes",    i.n_writes);
+    if (i.ready) {
+        cJSON_AddNumberToObject(o, "v",      i.d.v);
+        cJSON_AddNumberToObject(o, "a",      i.d.a);
+        cJSON_AddNumberToObject(o, "temp_c", i.d.temp_c);
+        cJSON_AddNumberToObject(o, "in_v",   i.d.in_v);
+        cJSON_AddNumberToObject(o, "in_a",   i.d.in_a);
+        cJSON_AddBoolToObject  (o, "output_off", ccb_output_off(i.d.board_state));
+        cJSON_AddNumberToObject(o, "pmax_w", ccb_power_w(i.d.in_v, cfg->ble_outlet_da, i.d.p_limit_w));   // 0 = 不限
+        cJSON_AddStringToObject(o, "board",  ccb_state_text(i.d.board_state));
+    }
+    if (i.d.info_known) cJSON_AddNumberToObject(o, "fw", i.d.fw_x100 / 100.0);
+    if (i.d.settings_known) {
+        cJSON_AddNumberToObject(o, "set_v", i.d.set_v_cv / 100.0);
+        cJSON_AddNumberToObject(o, "set_a", i.d.set_i_ca / 100.0);
+        cJSON_AddNumberToObject(o, "board_w", i.d.p_limit_w);    // 控制板上的最大功率，只讀
+        cJSON_AddNumberToObject(o, "v_min", i.d.v_min_cv / 100.0);
+        cJSON_AddNumberToObject(o, "v_max", i.d.v_max_cv / 100.0);
+        cJSON_AddNumberToObject(o, "a_min", ccb_quantize_i(&i.d, 0) / 100.0);
+        cJSON_AddNumberToObject(o, "a_max", i.d.i_max_ca / 100.0);
+    }
+    psu_ble_found_t f[PSU_BLE_FOUND_MAX];
+    int n = psu_ble_found(f, PSU_BLE_FOUND_MAX);
+    cJSON *l = cJSON_AddArrayToObject(o, "found");
+    for (int k = 0; k < n; k++) {
+        char id[15];
+        ble_id(f[k].addr, id);
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "id",   id);
+        cJSON_AddStringToObject(e, "name", f[k].name);
+        cJSON_AddNumberToObject(e, "rssi", f[k].rssi);
+        cJSON_AddItemToArray(l, e);
+    }
+    char *s = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (!s) { httpd_resp_send_500(req); return ESP_FAIL; }
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    httpd_resp_sendstr(req, s);
+    free(s);
+    return ESP_OK;
+}
+
+extern volatile float g_adc_cp_voltage;
+
+// 回傳錯誤說明；NULL = 成功
+static const char *psu_ble_action(const cJSON *in)
+{
+    const char *act = cJSON_GetStringValue(cJSON_GetObjectItem(in, "action"));
+    if (!act) return "need action";
+    if (config_svc_get()->psu_transport != PSU_TRANSPORT_BLE || !psu_ble_get().running)
+        return "psu_transport is not Bluetooth (save and reboot first)";
+    if (!strcmp(act, "test_end")) { psu_ble_test_end(); return NULL; }
+    if (!strcmp(act, "reconnect")) { psu_ble_reconnect(); return NULL; }   // 充電中也可以：結果是照斷線保護停止
+    if (charger_is_busy()) return "charging — stop first";
+
+    if (!strcmp(act, "scan")) { psu_ble_scan(); return NULL; }
+    if (!strcmp(act, "forget")) {
+        if (config_svc_set_ble(NULL, NULL, NULL) != ESP_OK) return "save failed";
+        psu_driver_set_ble_control(false);
+        psu_ble_select(NULL, NULL);
+        return NULL;
+    }
+    if (!strcmp(act, "select")) {
+        uint8_t addr[7];
+        const char *pass = cJSON_GetStringValue(cJSON_GetObjectItem(in, "pass"));
+        if (!ble_id_parse(cJSON_GetStringValue(cJSON_GetObjectItem(in, "id")), addr)) return "bad id";
+        // 空白可以：有些控制板沒有設密碼，讓控制板自己決定收不收
+        if (!pass || strlen(pass) > CCB_PASS_MAX) return "bad password";
+        // 只收掃描到的：名稱已經在那裡檢查過是支援的型號
+        psu_ble_found_t f[PSU_BLE_FOUND_MAX];
+        int n = psu_ble_found(f, PSU_BLE_FOUND_MAX), k = 0;
+        while (k < n && memcmp(f[k].addr, addr, 7) != 0) k++;
+        if (k == n) return "device not in the scan list";
+        if (config_svc_set_ble(addr, f[k].name, pass) != ESP_OK) return "save failed";
+        psu_driver_set_ble_control(false);
+        psu_ble_select(addr, pass);
+        return NULL;
+    }
+    if (!strcmp(act, "control")) {
+        const cJSON *on = cJSON_GetObjectItem(in, "on");
+        if (!cJSON_IsBool(on)) return "need on:true|false";
+        if (cJSON_IsTrue(on) && !config_svc_get()->ble_set) return "no device selected";
+        if (config_svc_set_ble_control(cJSON_IsTrue(on)) != ESP_OK) return "save failed";
+        psu_driver_set_ble_control(cJSON_IsTrue(on));
+        return NULL;
+    }
+    if (!strcmp(act, "own_12v")) {
+        const cJSON *on = cJSON_GetObjectItem(in, "on");
+        if (!cJSON_IsBool(on)) return "need on:true|false";
+        return config_svc_set_ble_own12v(cJSON_IsTrue(on)) == ESP_OK ? NULL : "save failed";
+    }
+    if (!strcmp(act, "power")) {
+        const cJSON *on = cJSON_GetObjectItem(in, "on");
+        if (!cJSON_IsBool(on)) return "need on:true|false";
+        if (!psu_ble_get().ready) return "supply not ready";
+        // 控制器的 12 V 從同一條輸出降壓而來時，關輸出 = 自己斷電，也就沒辦法再用藍牙打開
+        if (!cJSON_IsTrue(on) && !config_svc_get()->ble_own12v) return "controller is powered by this supply";
+        if (g_adc_cp_voltage > 1.0f) return "unplug the vehicle first";
+        psu_ble_power(cJSON_IsTrue(on));
+        return NULL;
+    }
+    if (!strcmp(act, "outlet")) {
+        const cJSON *a = cJSON_GetObjectItem(in, "a");
+        if (!cJSON_IsNumber(a) || !(a->valuedouble == 0 || (a->valuedouble >= 5 && a->valuedouble <= 63))) return "outlet out of range";
+        uint16_t da = (uint16_t)(a->valuedouble * 10.0 + 0.5);
+        if (config_svc_set_ble_outlet(da) != ESP_OK) return "save failed";
+        psu_driver_set_ble_outlet(da);
+        return NULL;
+    }
+    if (!strcmp(act, "test")) {
+        const cJSON *v = cJSON_GetObjectItem(in, "v"), *a = cJSON_GetObjectItem(in, "a");
+        psu_ble_info_t i = psu_ble_get();
+        if (!cJSON_IsNumber(v) || !cJSON_IsNumber(a)) return "need v and a";
+        if (!i.ready || !i.d.settings_known) return "supply not ready";
+        if (g_adc_cp_voltage > 1.0f) return "unplug the vehicle first";
+        if (!(v->valuedouble * 100.0 >= i.d.v_min_cv && v->valuedouble * 100.0 <= i.d.v_max_cv)) return "voltage out of range";
+        if (!(a->valuedouble * 100.0 >= ccb_quantize_i(&i.d, 0) && a->valuedouble * 100.0 <= i.d.i_max_ca))
+            return "current out of range";
+        psu_ble_test((float)v->valuedouble, (float)a->valuedouble);
+        return NULL;
+    }
+    return "unknown action";
+}
+
+static esp_err_t handle_post_psu_ble(httpd_req_t *req)
+{
+    if (!csrf_ok(req)) return ESP_FAIL;
+    char buf[256];
+    if (req->content_len >= sizeof buf) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body"); return ESP_FAIL; }
+    int got = 0;
+    while (got < (int)req->content_len) {
+        int r = httpd_req_recv(req, buf + got, req->content_len - got);
+        if (r <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "body"); return ESP_FAIL; }
+        got += r;
+    }
+    buf[got] = '\0';
+    cJSON *in = cJSON_Parse(buf);
+    memset(buf, 0, sizeof buf);              // 可能有密碼
+    const char *err = in ? psu_ble_action(in) : "bad JSON";
+    cJSON_Delete(in);
+    char out[96];
+    if (err) snprintf(out, sizeof out, "{\"ok\":false,\"error\":\"%s\"}", err);
+    httpd_resp_set_type(req, "application/json");
+    set_cors(req);
+    httpd_resp_sendstr(req, err ? out : "{\"ok\":true}");
+    return ESP_OK;
+}
+
+static const httpd_uri_t s_uri_get_psu_ble = {
+    .uri = "/psu/ble", .method = HTTP_GET, .handler = handle_get_psu_ble
+};
+static const httpd_uri_t s_uri_post_psu_ble = {
+    .uri = "/psu/ble", .method = HTTP_POST, .handler = handle_post_psu_ble
 };
 
 // 配對進度（/status 與 /hw.json 共用）
@@ -2324,6 +2637,29 @@ static esp_err_t handle_get_hw_json(httpd_req_t *req)
     cJSON_AddStringToObject(root, "state",   state_name(snap.state));
     cJSON_AddNumberToObject(root, "up_s",    (double)(esp_timer_get_time() / 1000000));
     cJSON_AddStringToObject(root, "reset",   reset_reason_name(esp_reset_reason()));
+    hal_i2c_stats_t is = hal_i2c_stats();
+    cJSON_AddNumberToObject(root, "i2c_err", is.errors);
+    cJSON_AddNumberToObject(root, "i2c_max_ms",  is.max_ms);
+    const crash_rec_t *cr = crash_rec_get();
+    if (cr) {
+        cJSON *o = cJSON_AddObjectToObject(root, "crash");
+        cJSON_AddStringToObject(o, "reason", cr->reason);
+        cJSON_AddNumberToObject(o, "core",   cr->core);
+        cJSON_AddNumberToObject(o, "up_ms",  cr->uptime_ms);
+        cJSON_AddNumberToObject(o, "intr",   cr->intr);
+        cJSON_AddNumberToObject(o, "inten",  cr->inten);
+        cJSON_AddNumberToObject(o, "i2c_clk", cr->i2c_clk);
+        cJSON_AddNumberToObject(o, "i2c_raw", cr->i2c_raw);
+        cJSON_AddNumberToObject(o, "i2c_ena", cr->i2c_ena);
+        for (int c = 0; c < 2; c++) {
+            char bt[CRASH_REC_DEPTH * 9 + 1];
+            int  k = 0;
+            bt[0] = '\0';
+            for (int i = 0; i < cr->n[c]; i++) k += snprintf(bt + k, sizeof bt - k, "%08lx ", (unsigned long)cr->pc[c][i]);
+            cJSON_AddStringToObject(o, c ? "task1" : "task0", cr->task[c]);
+            cJSON_AddStringToObject(o, c ? "bt1" : "bt0", bt);
+        }
+    }
 
     // 輸出：實際寫到腳位的電位（HAL_OUT_* 位元），不是狀態機的期望
     cJSON_AddNumberToObject(root, "out",     hal_gpio_outputs_get());
@@ -2889,7 +3225,7 @@ static void start_http_server(void)
 {
     httpd_config_t cfg  = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size        = 8192;
-    cfg.max_uri_handlers  = 36;   // 目前註冊 32 個，留餘裕
+    cfg.max_uri_handlers  = 40;   // 目前註冊 37 個，留餘裕
     cfg.recv_wait_timeout = 30;   // allow slow WiFi during firmware upload
     cfg.open_fn           = http_sock_open;
     // 名額滿了就關掉最久沒用的那條，而不是拒絕新的。沒開時（2026-10-14 前）幾支手機進出家門
@@ -2921,6 +3257,8 @@ static void start_http_server(void)
     httpd_register_uri_handler(s_server, &s_uri_get_wifi_scan);
     httpd_register_uri_handler(s_server, &s_uri_get_history);
     httpd_register_uri_handler(s_server, &s_uri_get_energy);
+    httpd_register_uri_handler(s_server, &s_uri_get_battery);
+    httpd_register_uri_handler(s_server, &s_uri_post_battery);
     httpd_register_uri_handler(s_server, &s_uri_get_trace);
     httpd_register_uri_handler(s_server, &s_uri_get_tracelog);
     httpd_register_uri_handler(s_server, &s_uri_post_notify_test);
@@ -2931,6 +3269,8 @@ static void start_http_server(void)
     httpd_register_uri_handler(s_server, &s_uri_post_node_upload);
     httpd_register_uri_handler(s_server, &s_uri_post_psu_pair);
     httpd_register_uri_handler(s_server, &s_uri_post_psu_pair_confirm);
+    httpd_register_uri_handler(s_server, &s_uri_get_psu_ble);
+    httpd_register_uri_handler(s_server, &s_uri_post_psu_ble);
     httpd_register_uri_handler(s_server, &s_uri_get_mqtt_link);
     httpd_register_uri_handler(s_server, &s_uri_get_hw_page);
     httpd_register_uri_handler(s_server, &s_uri_get_hw_board);
@@ -2991,9 +3331,11 @@ void network_svc_start(void)
     // 關閉 WiFi 省電。ESP-IDF 的 STA 預設是 WIFI_PS_MIN_MODEM，無線電只在
     // 每 3 個 beacon（約 307ms）醒來一次，每次 TCP 往返都要等，網頁會慢到像離線。
     // 這台裝置是市電供電的固定設備，省那點電流沒有意義。
-    esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
+    // 電源走藍牙時例外：WiFi 和藍牙共用一支天線，IDF 規定一定要開省電（不開會直接 abort）
+    bool ble = config_svc_get()->psu_transport == PSU_TRANSPORT_BLE;
+    esp_err_t ps = esp_wifi_set_ps(ble ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
     if (ps != ESP_OK) {
-        ESP_LOGW(TAG, "esp_wifi_set_ps(NONE) failed: %s", esp_err_to_name(ps));
+        ESP_LOGW(TAG, "esp_wifi_set_ps failed: %s", esp_err_to_name(ps));
     }
 
     // 20 MHz（2026-12-25）：預設的 40 MHz 在公寓的 2.4 GHz 會吃到隔壁頻道的干擾，封包一直掉。

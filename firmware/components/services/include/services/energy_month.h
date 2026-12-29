@@ -21,7 +21,7 @@ typedef struct {
     float    est_wh;         // 其中估算的部分
     float    ah;             // 充入 Ah（含估算），只算有 Ah 的那幾次（2026-10-22）
     uint16_t ah_sessions;    // 有 Ah 的次數；≠ sessions 表示這個月有更新前的紀錄，Ah 不完整
-    uint16_t _pad2;
+    uint16_t approx_sessions; // 其中讀值只是約略的次數（藍牙控制板，2026-12-27）；舊資料這裡是 0
 } energy_month_t;            // 24 bytes
 
 typedef struct {
@@ -35,4 +35,4 @@ typedef struct {
 void energy_month_of(uint32_t epoch, uint16_t *year, uint8_t *month);
 
 // 把一輪充電加進去。start_epoch = 0 時只累計 undated；ah < 0 = 這一輪沒有 Ah
-void energy_book_add(energy_book_t *b, uint32_t start_epoch, float wh, float ah, bool estimated);
+void energy_book_add(energy_book_t *b, uint32_t start_epoch, float wh, float ah, bool estimated, bool approx);

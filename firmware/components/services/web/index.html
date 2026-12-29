@@ -170,6 +170,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 .hist-table tr.hdet>td{padding:0;border-bottom:1px solid #1e1e1e;background:#131313}
 .hdet-in{padding:10px 8px 12px}
 .trow-only td{color:#7a7a7a}
+.hist-table tr.hpause td{color:#999;font-size:.85em;line-height:1.6;white-space:normal;text-align:left;padding-top:2px}
 .tr-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 7px}
 .tr-head .t{color:#999;font-size:.8em}
 .tr-head input{background:#111;color:#ccc;border:1px solid #2e2e2e;border-radius:5px;
@@ -201,6 +202,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 <!-- 狀態卡 -->
 <div class="card">
   <div class="badge s-idle" id="badge">STANDBY</div>
+  <div id="resume-note" style="display:none;color:#fb6;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
   <div id="volt-over" style="display:none;color:#f96;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
   <div class="row">
     <span class="lbl">輸出電壓</span>
@@ -504,6 +506,53 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
         <input type="radio" name="psu_transport" id="pt1" value="1" onchange="updatePsuUI()" style="accent-color:#48f">
         <span>ESP-NOW（無線）<span style="font-size:.7em;background:#553300;color:#ffa;padding:1px 4px;border-radius:3px;vertical-align:middle;margin-left:4px">Beta</span></span>
       </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="radio" name="psu_transport" id="pt2" value="2" onchange="updatePsuUI()" style="accent-color:#48f">
+        <span>藍牙控制板<span style="font-size:.7em;background:#553300;color:#ffa;padding:1px 4px;border-radius:3px;vertical-align:middle;margin-left:4px">Beta</span></span>
+      </label>
+    </div>
+    <div id="psu-ble-panel" style="display:none">
+      <div id="ble-need-save" style="font-size:.82em;color:#db4;margin-bottom:8px">先儲存設定並重新啟動，藍牙才會開啟。</div>
+      <div id="ble-main" style="display:none">
+        <div id="ble-state" style="font-size:.85em;margin-bottom:4px"></div>
+        <div id="ble-read" style="font-size:.82em;color:#9ab;margin-bottom:8px;line-height:1.6"></div>
+        <button class="b-scan" id="ble-scan-btn" onclick="bleAct({action:'scan'})">🔍 搜尋裝置</button>
+        <button class="b-scan" id="ble-forget-btn" onclick="bleForget()">移除裝置</button>
+        <div id="ble-found" style="margin-top:8px"></div>
+        <div id="ble-ctl-box" style="display:none;border-top:1px solid #222;margin-top:10px;padding-top:10px">
+          <div class="lbl2" style="margin-bottom:6px">自動功率判定</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span style="font-size:.85em">電源插的插座上限</span>
+            <input type="number" id="ble-outlet" step="1" min="0" max="63" style="width:80px" aria-label="插座電流上限"><span>A</span>
+            <button class="b-scan" onclick="bleOutlet()">儲存</button>
+          </div>
+          <div id="ble-pwr" style="font-size:.82em;color:#9ab;margin-top:6px;line-height:1.6"></div>
+          <div style="font-size:.75em;color:#888;margin:4px 0 14px;line-height:1.6">依實際 AC 電壓、插座上限和控制板的最大功率（只讀取，不會改）取最小的，充電時自動降低電流。一般插座填 15，專用迴路填 0（不限）。</div>
+          <div class="lbl2" style="margin-bottom:6px">電源輸出開關</div>
+          <button class="b-scan" onclick="blePower(true)">開啟輸出</button>
+          <button class="b-scan" id="ble-off" onclick="blePower(false)">關閉輸出</button>
+          <div class="chk-row" style="margin-top:8px">
+            <input type="checkbox" id="ble-own12" onchange="bleOwn12(this)">
+            <span>控制器有獨立的 12 V 供電</span>
+          </div>
+          <div style="font-size:.75em;color:#888;margin:4px 0 14px;line-height:1.6">控制器的電若來自這台電源，關閉輸出會讓控制器一起斷電，也無法再從這裡打開，所以沒勾選時不能關閉。</div>
+          <div class="lbl2" style="margin-bottom:6px">設定測試（先接假負載，不要接車）</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input type="number" id="ble-tv" step="0.1" style="width:90px" aria-label="測試電壓"><span>V</span>
+            <input type="number" id="ble-ta" step="0.5" min="1" value="1" style="width:80px" aria-label="測試電流"><span>A</span>
+            <button class="b-scan" onclick="bleTest()">寫入</button>
+            <button class="b-scan" id="ble-tend" onclick="bleAct({action:'test_end'})">結束測試</button>
+          </div>
+          <div id="ble-test-st" style="font-size:.78em;color:#888;margin-top:6px;line-height:1.5">結束測試後，控制板會停在最後寫入的設定。</div>
+          <div class="chk-row" style="margin-top:12px">
+            <input type="checkbox" id="ble-ctl" onchange="bleControl(this)">
+            <span>充電時由控制器設定電壓與電流</span>
+          </div>
+          <div style="font-size:.75em;color:#888;margin-top:6px;line-height:1.6">關閉時只顯示讀值，電壓電流照控制板自己的設定。開啟後的電流上限由上面的可用功率 ÷ 輸出電壓換算；沒連上或設定沒確認，就不會開始充電。<br>
+            藍牙斷線後電源仍會繼續輸出：充電中斷線時，控制器會斷開主接觸器並停止充電。</div>
+        </div>
+        <div id="ble-msg" style="font-size:.8em;margin-top:6px"></div>
+      </div>
     </div>
     <div id="psu-espnow-panel" style="display:none">
       <div id="psu-pair-status" style="font-size:.82em;color:#555;margin-bottom:8px">配對狀態：讀取中…</div>
@@ -729,6 +778,16 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   </div>
 </div>
 
+<!-- 電池紀錄（/battery）：沒有認得的電池就整張不顯示 -->
+<div class="card" id="batt-card" style="display:none">
+  <section-title>🔋 電池紀錄 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></section-title>
+  <div id="batt-box"></div>
+  <div class="en-note">
+    依電池送出的編號分開記錄，看的是同一顆電池前後的變化。容量由充入 Ah 與 SOC 變化推算，充越多越準。<br>
+    數值的意義是從實車資料推測的，不是公開規格，僅供參考，不影響充電。
+  </div>
+</div>
+
 <script>
 // 所有會改變狀態的請求都要帶 X-TES-Request 標頭，韌體端沒有這個標頭就回 403。
 // 目的是擋 CSRF：自訂標頭會強制瀏覽器先送 preflight，而裝置不處理 OPTIONS，
@@ -825,13 +884,16 @@ const FAULTS={
  // ctx_b 的 0x8000（2026-12-08）= 連線還在、但電源沒有輸出：車輛要求電流，量到的電流（量測節點或聯明回報）卻連續 10 秒幾乎 0 A
  // （插座斷電、電源停止輸出時，車輛不會自己斷接觸器，電池會倒灌回電源）。低 15 位 = 當時車輛的請求（0.1 A）。
  // 充電紀錄只存 ctx_a（b 傳 0），分不出兩種，所以 b 沒有 0x8000 時標題一律「電源斷線或沒有輸出」，即時面板靠 why 說清楚
- 5:{title:(a,b)=>(b&0x8000)?'電源沒有輸出':'電源斷線或沒有輸出',
+ // 0x4000（2026-12-26）= 藍牙控制的電源 10 秒內沒有就緒，主接觸器沒有閉合過
+ 5:{title:(a,b)=>(b&0x8000)?'電源沒有輸出':(b&0x4000)?'電源沒有就緒':'電源斷線或沒有輸出',
     why:(a,b)=>(b&0x8000)
       ?`充電進行 ${a} 秒後，車輛要求 <b>${V(b&0x7FFF)} A</b>，量到的電流卻連續 10 秒幾乎是 0 A，已停止充電。`
+      :(b&0x4000)?'等了 10 秒，藍牙電源沒有連上，或設定的電壓電流沒有確認，所以沒有開始充電。'
       :`充電進行 ${a} 秒後與 PSU 失去通訊，已立即停止輸出。`,
     act:(a,b)=>(b&0x8000)
       ?'檢查電源的插座有沒有電、電源有沒有輸出。旋鈕電源：旋鈕電壓要比電池電壓高；有接電流量測節點的話，也檢查它的接線方向。'
-      :'檢查 PSU 電源是否正常；UART 模式檢查接線，ESP-NOW 模式檢查距離與配對狀態。'},
+      :(b&0x4000)?'到「PSU 電源設定」看藍牙連線狀態與密碼；確認手機 App 沒有連著控制板（它一次只能連一個裝置）。'
+      :'檢查 PSU 電源是否正常；UART 模式檢查接線，ESP-NOW 模式檢查距離與配對狀態；藍牙模式檢查控制板有沒有電、距離是否太遠。'},
  6:{title:(a)=>(a&1)?'車輛判定供電異常':'車輛電池異常',
     why:(a,b)=>{
       const f=bitNames(a,V500_FAULT_BITS);
@@ -980,8 +1042,10 @@ async function poll(){
       vEl.textContent=d.voltage.toFixed(1)+' V';
       if(vLbl)vLbl.textContent='輸出電壓';
     }
-    document.getElementById('a').textContent=d.current.toFixed(1)+' A';
-    const est=d.psu_connected?'':'<span style="color:#555;font-size:.75em"> (預估)</span>';
+    // 藍牙控制板的電流是實際讀值，只是沒那麼準：它和用它算出來的功率、電量標「約略」，不是「預估」
+    const apx=d.psu_approx?APX:'';
+    document.getElementById('a').innerHTML=d.current.toFixed(1)+' A'+apx;
+    const est=d.psu_connected?apx:'<span style="color:#555;font-size:.75em"> (預估)</span>';
     document.getElementById('pw').innerHTML=(d.power_w||0).toFixed(1)+' W'+est;
     const eLbl=document.getElementById('ewh').previousElementSibling;
     if(eLbl)eLbl.textContent=sm===3?'已充入 / 目標':'累積電量';
@@ -1070,21 +1134,30 @@ async function poll(){
         }else{
           pdot='#555';ptxt=(d.psu_pair&&d.psu_pair.needs_repair)?'ESP-NOW 需重新配對':'ESP-NOW 未配對';
         }
+      }else if(pt===2){
+        pdot=pc?(rssi>-80?'#4d4':'#db4'):(ph?'#f55':'#555');
+        ptxt=pc?`藍牙 ${rssi}dBm`:ph?'藍牙失連':'藍牙未配對';
       }else{
         pdot=pc?'#4d4':'#555';
         ptxt='UART '+(pc?'✓':'---');
       }
       psEl.innerHTML=`<span class="dot" style="background:${pdot}"></span>${ptxt}`;
     }
+    // 藍牙電源降太慢（車子中止，或充電樁自己先停）→ 自動用較低電流續充
+    const rn=document.getElementById('resume-note');
+    rn.style.display=d.resume_cap?'':'none';
+    if(d.resume_cap)rn.textContent=d.resume_wait_s>0
+      ?`電源降電流太慢，先暫停充電。${d.resume_wait_s} 秒後以 ${d.resume_cap.toFixed(1)} A 自動續充，按停止可以取消。`
+      :`已自動續充（第 ${d.resume_count} 次），這次充電電流上限 ${d.resume_cap.toFixed(1)} A。`;
     // 電源節點回報的 AC 輸入與可用功率：電流會被收到「功率 ÷ 最大電壓」
     const pwrRow=document.getElementById('psu-pwr-row');
     if(d.psu_pmax_w!==undefined){
       pwrRow.style.display='';
       const src=d.psu_ac_src===2?'AC 樁 {} A':d.psu_ac_limit_a>0?'插座 {} A':'插座不限';
-      let t=(d.psu_ac_v>0?d.psu_ac_v.toFixed(0)+' V':'-- V')+' · ';
+      let t=(d.psu_approx?'約略 ':'')+(d.psu_ac_v>0?d.psu_ac_v.toFixed(0)+' V':'-- V')+' · ';
       t+=d.psu_pmax_w>0?(d.psu_pmax_w/1000).toFixed(2)+' kW（'+src.replace('{}',d.psu_ac_limit_a)+'）':'AC 還沒讀到，不限';
       if(d.psu_power_limited)
-        t+='\n電流上限 '+d.psu_power_current.toFixed(1)+' A（比最大電流設定小）';
+        t+='\n'+(d.psu_approx?'約略 ':'')+'電流上限 '+d.psu_power_current.toFixed(1)+' A（比最大電流設定小）';
       const el=document.getElementById('psu-pwr');
       el.style.whiteSpace='pre-line';el.textContent=t;
     }else pwrRow.style.display='none';
@@ -1610,7 +1683,7 @@ function collectCfg(){
     sched_stop_en:document.getElementById('sched-stop-en').checked,
     sched_stop_min:timeToMin(document.getElementById('sched-stop').value),
     auto_start:document.getElementById('auto-start-en').checked,
-    psu_transport:document.getElementById('pt1').checked?1:0,
+    psu_transport:document.getElementById('pt2').checked?2:document.getElementById('pt1').checked?1:0,
     ...(HAS_ENERGY?{stop_energy:num(document.getElementById('cse').value,null)}:{}),
     ...(HAS_OLED?{
       oled_lang:radioVal('olang',0), oled_anim:radioVal('oanim',0),
@@ -2144,7 +2217,7 @@ const STOP_CLS=['hist-reason-0','hist-reason-1','hist-reason-2','hist-reason-3',
        不會產生 NVS 紀錄，但那正是 auto-start 除錯最需要看的，
        所以這類 session 也要以「未完成」的列出現。                        */
 
-const TR={rows:[],haveTrace:new Set(),cache:{},open:new Set()};
+const TR={rows:[],haveTrace:new Set(),cache:{},open:new Set(),approx:new Set()};
 
 const CH={W:700,H:300,ML:46,MR:10,MT:10,MB:24,GAP:7};
 
@@ -2162,13 +2235,14 @@ function niceMax(v){
   return (n<=1?1:n<=2?2:n<=5?5:10)*e;
 }
 
+const APX='<span style="color:#555;font-size:.75em"> (約略)</span>';
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 
 /* ── 曲線 ───────────────────────────────────────────────────────────────── */
 // 三個共用時間軸的堆疊面板：電壓 / 電流 / SOC。
 // 不把三條線疊在同一張圖，是因為 V(54–67)、A(0–15)、SOC(0–100) 尺度差太多，
 // 疊起來必定有一條被壓扁到看不出變化。
-function drawChart(box,rd,S){
+function drawChart(box,rd,S,approx,pauses){
   if(!S.length){box.innerHTML='<div class="tr-empty">此次沒有曲線資料</div>';return;}
 
   const {W,H,ML,MR,MT,MB,GAP}=CH;
@@ -2180,11 +2254,14 @@ function drawChart(box,rd,S){
   // 電流從 0 起算才看得出「有沒有在輸出」；SOC 本來就是 0–100%。
   const panels=[
     {name:'電壓',unit:'V',col:'#4d9fff',get:s=>s[1]/10,auto:true},
-    {name:'電流',unit:'A',col:'#ffb340',get:s=>s[2]/10},
+    {name:approx?'約略電流':'電流',unit:'A',col:'#ffb340',get:s=>s[2]/10},
     {name:'SOC', unit:'%',col:'#4dd97a',get:s=>s[4],fixedMin:0,fixedMax:100}
   ];
 
   const x=t=>ML+PW*t/tMax;
+  // 自動續充的停充區間（/history 的 pauses）：t 從開始充電起算，曲線從握手起算，差一段
+  const c0=(S.find(s=>s[5]===3)||S[0])[0];
+  const bands=(pauses||[]).map(p=>[x(Math.min(tMax,c0+p.t*1000)),x(p.gap?Math.min(tMax,c0+(p.t+p.gap)*1000):tMax)]);
   let svg=`<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui,sans-serif">`;
 
   panels.forEach((p,pi)=>{
@@ -2206,6 +2283,10 @@ function drawChart(box,rd,S){
     const y=v=>y0+PH-PH*Math.min(Math.max(v,vMin)-vMin,span)/span;
 
     svg+=`<rect x="${ML}" y="${y0}" width="${PW}" height="${PH}" fill="#0f0f0f" stroke="#1e1e1e"/>`;
+    bands.forEach((b,i)=>{
+      svg+=`<rect x="${b[0].toFixed(1)}" y="${y0}" width="${Math.max(2,b[1]-b[0]).toFixed(1)}" height="${PH}" fill="#fa3" opacity=".28"/>`;
+      if(pi===0)svg+=`<text x="${Math.min(b[1]+3,ML+PW-22).toFixed(1)}" y="${y0+PH-4}" fill="#fb6" font-size="10">⏸${i+1}</text>`;
+    });
     for(let g=0;g<=2;g++){
       const gv=vMin+span*g/2, gy=y(gv);
       svg+=`<line x1="${ML}" y1="${gy.toFixed(1)}" x2="${ML+PW}" y2="${gy.toFixed(1)}" stroke="#1c1c1c"/>`
@@ -2256,7 +2337,7 @@ function drawChart(box,rd,S){
     const px=x(s[0]);
     cross.setAttribute('x1',px);cross.setAttribute('x2',px);cross.setAttribute('opacity','1');
     rd.innerHTML=`${fmtDur(s[0])} · <b>${(s[1]/10).toFixed(1)} V</b> · `
-      +`<b>${(s[2]/10).toFixed(1)} A</b>（BMS 要求 ${(s[3]/10).toFixed(1)} A）· `
+      +`<b>${(s[2]/10).toFixed(1)} A</b>${approx?APX:''}（BMS 要求 ${(s[3]/10).toFixed(1)} A）· `
       +`<b>SOC ${s[4]}%</b> · ${ST[s[5]]||'?'}`;
   };
   hit.addEventListener('mousemove',move);
@@ -2280,6 +2361,7 @@ function logTime(e,startMs){
 
 function logClass(tx){
   if(tx.startsWith('STATE'))return'st';
+  if(tx.startsWith('PAUSE')||tx.startsWith('RESUME'))return'fa';
   if(tx.indexOf('FAULT')>=0||tx.indexOf('EMERG')>=0)return'fa';
   if(tx.startsWith('RELAY')||tx.startsWith('COUPLER')||tx.startsWith('VP')||tx.startsWith('CP '))return'hw';
   if(tx.startsWith('BMS')||tx.startsWith('0x500')||tx.startsWith('SOC'))return'bms';
@@ -2360,7 +2442,7 @@ function paintDetail(sid){
     +`<button class="tr-btn" onclick="downloadLog(${sid})">⬇ 下載</button></div>`
     +`<div class="tr-log" id="trlog-${sid}"></div>`;
   const d=TR.cache[sid];
-  drawChart(document.getElementById('trch-'+sid),document.getElementById('trrd-'+sid),d.samples);
+  drawChart(document.getElementById('trch-'+sid),document.getElementById('trrd-'+sid),d.samples,TR.approx.has(sid),(TR.rows.find(r=>r.session_id===sid)||{}).pauses);
   document.getElementById('trf-'+sid).addEventListener('input',()=>renderLog(sid));
   renderLog(sid);
 }
@@ -2399,12 +2481,14 @@ async function loadEnergy(){
   }
   // SVG 長條圖：手寫，AP 模式沒有網路，不能用 CDN 函式庫
   const W=320,H=120,ML=4,MR=4,MT=12,MB=16,bw=(W-ML-MR)/12;
+  const apx=m=>m.approx_sessions>0?'（約略）':'';
+  if(cur.approx_sessions>0)head=head.replace('</b>','</b>'+APX);
   const max=Math.max(1,...list.map(m=>m.wh));
   let svg=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="最近 12 個月的充入電量">`;
   list.forEach((m,i)=>{
     const x=ML+i*bw+bw*0.15, w=bw*0.7, ph=H-MT-MB;
     const hAll=m.wh/max*ph, hEst=m.est_wh/max*ph, y=MT+ph-hAll;
-    const tip=(ahOk(m)?`${m.ym}：${kwh(m.wh)} kWh，${Math.round(m.ah)} Ah，${m.sessions} 次`:`${m.ym}：${kwh(m.wh)} kWh，${m.sessions} 次`)+(m.est_wh>0?`（估算 ${kwh(m.est_wh)} kWh）`:'')
+    const tip=(ahOk(m)?`${m.ym}：${kwh(m.wh)} kWh，${Math.round(m.ah)} Ah，${m.sessions} 次`:`${m.ym}：${kwh(m.wh)} kWh，${m.sessions} 次`)+apx(m)+(m.est_wh>0?`（估算 ${kwh(m.est_wh)} kWh）`:'')
              +(price>0&&m.wh>0?`，約 NT$${Math.round(m.wh/1000/eff*price)}`:'');
     svg+=`<g><title>${tip}</title>`
         +`<rect x="${x.toFixed(1)}" y="${MT}" width="${w.toFixed(1)}" height="${ph}" fill="transparent"/>`
@@ -2417,12 +2501,27 @@ async function loadEnergy(){
   svg+='</svg>';
   const notes=[];
   if(list.some(m=>m.est_wh>0))notes.push('淡色為估算：沒接可程式電源時，電流以「最大電流」設定值計算');
+  if(list.some(m=>m.approx_sessions>0))notes.push('約略：電流是藍牙控制板的實際讀值，沒那麼準');
   if(d.undated>0)notes.push(`${d.undated} 次充電開始時控制器還沒對到網路時間，未計入`);
   notes.push(price>0?`電費以電源效率 ${d.psu_eff||90}%、每度 ${price} 元換算，僅供參考`
                     :'這是充進電池的電量；在設定填入每度電價，可換算成大約的電費');
   box.innerHTML=`<div class="en-head">${head}</div><div class="en-chart">${svg}</div>`
                +`<div class="en-note">${notes.join('<br>')}</div>`;
   box.style.display='';
+}
+
+// 自動續充的整段算一次充電，途中在哪裡停、為什麼停列在那一筆下面（曲線不在了也看得到）
+function pausesHtml(r){
+  return (r.pauses||[]).map((p,i)=>{
+    const at=r.start_epoch?new Date((r.start_epoch+p.t)*1000).toLocaleTimeString(window.I18N?I18N.locale:'zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false})
+                          :'+'+fmtDur(p.t*1000);
+    const f=bitNames(p.fault,V500_FAULT_BITS).join('、');
+    return `<div><span style="color:#fb6">⏸ 第 ${i+1} 次停充：${at}，SOC ${p.soc}%</span><br>`
+      +`<span>${p.own?`原因：車子一次降很多電流，電源來不及降，充電樁先停充（車子要求 ${p.req.toFixed(1)} A，當時約 ${p.cur.toFixed(1)} A）`
+        :`原因：電源降電流太慢，車子中止充電（車子要求 ${p.req.toFixed(1)} A，當時約 ${p.cur.toFixed(1)} A）`}</span><br>`
+      +(f?`<span>車子回報：${f}</span><br>`:'')
+      +(p.gap?`<span>停了 ${p.gap} 秒，以 ${p.req.toFixed(1)} A 自動續充</span>`:'<span>沒有續充</span>')+'</div>';
+  }).join('');
 }
 
 function rowHtml(r){
@@ -2444,7 +2543,8 @@ function rowHtml(r){
     const dur=r.duration_s>=3600
       ?`${Math.floor(r.duration_s/3600)}h ${String(Math.floor(r.duration_s%3600/60)).padStart(2,'0')}m`
       :`${String(Math.floor(r.duration_s/60)).padStart(2,'0')}:${String(r.duration_s%60).padStart(2,'0')}`;
-    const whEst=r.energy_estimated?'<span style="color:#555;font-size:.75em"> (預估)</span>':'';
+    const whEst=r.energy_approx?APX:r.energy_estimated?'<span style="color:#555;font-size:.75em"> (預估)</span>':'';
+    if(r.energy_approx)TR.approx.add(sid);
     const ri=Math.min(r.stop_reason,STOP_REASON.length-1);
     let reasonText=STOP_REASON[ri];
     if(r.stop_reason===6&&r.stop_voltage_v)reasonText=`${r.stop_voltage_v.toFixed(1)} V`;
@@ -2462,11 +2562,12 @@ function rowHtml(r){
     const ahHist=(typeof r.ah==='number')?`<br><span style="color:#777;font-size:.75em">${fmtAh(r.ah)}</span>`:'';
     cells=`<td>${when}</td><td>${dur}</td><td>${r.energy_wh.toFixed(2)} Wh${whEst}${ahHist}</td>`
          +`<td>${r.soc_start}% → ${r.soc_end}%</td>`
-         +`<td><span class="${STOP_CLS[ri]}">${reasonText}</span></td>`;
+         +`<td><span class="${STOP_CLS[ri]}">${reasonText}</span>${(r.pauses||[]).length?`<br><span style="color:#fb6;font-size:.75em">途中停充 ${r.pauses.length} 次</span>`:''}</td>`;
   }
 
   let html=`<tr${click}${r.kind==='trace'?' class="trow-only'+(can?' hrow':'')+'"':''}>`
           +`<td class="cr">${cr}</td>${cells}</tr>`;
+  if((r.pauses||[]).length)html+=`<tr class="hpause"><td></td><td colspan="5">${pausesHtml(r)}</td></tr>`;
   if(can){
     html+=`<tr class="hdet" id="hdet-${sid}" style="display:none">`
          +`<td colspan="6"><div class="hdet-in"></div></td></tr>`;
@@ -2474,8 +2575,53 @@ function rowHtml(r){
   return html;
 }
 
+/* ── 電池紀錄（/battery）─────────────────────────────────────────────────── */
+async function loadBattery(){
+  const card=document.getElementById('batt-card');
+  let d;
+  try{const r=await fetch('/battery');if(!r.ok)throw 0;d=await r.json();}
+  catch(e){card.style.display='none';return;}
+  const list=(d.batteries||[]).slice();
+  if(d.cur&&!list.some(b=>b.id===d.cur))list.push({id:d.cur,rated_ah:0,warn:0,sessions:[]});
+  const last=b=>b.sessions.length?b.sessions[b.sessions.length-1].start_epoch:0;
+  list.sort((a,b)=>(b.id===d.cur)-(a.id===d.cur)||last(b)-last(a));
+  document.getElementById('batt-box').innerHTML=list.map(b=>{
+    const ss=b.sessions.slice().reverse(), c=ss.find(s=>s.cap_ah);
+    // 百分比只在電流是量到的時候給：用設定值估的 Ah 會差好幾成
+    const pct=c&&c.meas&&b.rated_ah?`（額定的 ${Math.round(c.cap_ah/b.rated_ah*100)}%）`:'';
+    let h=`<div class="en-head" style="margin-top:12px"><span>電池 <b>${esc(b.id)}</b></span><span>`
+         +(c?`推算容量 <b>${c.cap_ah.toFixed(1)} Ah</b>${c.approx?APX:''}${pct} · `:'')
+         +(b.rated_ah?`額定 ${b.rated_ah} Ah`:'額定未填')
+         +` <button class="b-refresh" onclick="setRated('${esc(b.id)}',${b.rated_ah})">設定額定容量</button></span></div>`;
+    if(b.warn&1)h+='<div style="color:#fa3;font-size:.8em">⚠ 單體內阻比最早的紀錄明顯變大</div>';
+    if(b.warn&2)h+='<div style="color:#fa3;font-size:.8em">⚠ 單體壓差比最早的紀錄明顯變大</div>';
+    if(!ss.length)return h+'<div class="en-note">這顆電池還沒有紀錄，充電結束後會記下第一筆</div>';
+    h+='<div style="overflow-x:auto"><table class="hist-table"><thead><tr><th>日期</th><th>SOC</th><th>充入</th><th>推算容量</th><th>單體內阻</th><th>最大壓差</th><th>最高溫度</th></tr></thead><tbody>';
+    h+=ss.map(s=>`<tr><td>${s.start_epoch?fmtWhen(s.start_epoch):'—'}</td><td>${s.soc0}→${s.soc1}%</td><td>${s.ah.toFixed(1)} Ah${s.approx?APX:''}</td>`
+      +`<td>${s.cap_ah?s.cap_ah.toFixed(1)+' Ah'+(s.approx?APX:s.meas?'':'<span style="color:#555"> (預估)</span>'):'—'}</td>`
+      +`<td>${s.r_mohm?s.r_mohm.toFixed(2)+' mΩ'+(s.approx?APX:''):'—'}</td><td>${s.dv_mv} mV</td><td>${s.temp} °C</td></tr>`).join('');
+    h+='</tbody></table></div>';
+    if(ss.some(s=>s.approx))h+='<div class="en-note">約略：電流是藍牙控制板的實際讀值，沒那麼準</div>';
+    if(ss.some(s=>!s.meas))h+='<div class="en-note">預估：沒有量到電流，以「最大電流」設定值計算，會有誤差</div>';
+    return h;
+  }).join('');
+  card.style.display=list.length?'':'none';
+}
+async function setRated(id,cur){
+  const v=prompt('這顆電池的額定容量（Ah），0 = 清除',cur||'');
+  if(v===null||v.trim()==='')return;
+  const n=Number(v);
+  if(!(n===0||(n>=1&&n<=500))){alert('請輸入 1–500 的數字');return;}
+  try{
+    const r=await fetch('/battery',{method:'POST',body:JSON.stringify({id,rated_ah:n})});
+    if(!r.ok)throw 0;
+  }catch(e){alert('儲存失敗');}
+  loadBattery();
+}
+
 async function loadHistory(){
   loadEnergy();
+  loadBattery();
   const tbody=document.getElementById('hist-rows');
   tbody.innerHTML='<tr><td colspan="6" style="color:#444;text-align:center;padding:12px">讀取中…</td></tr>';
   try{
@@ -2520,6 +2666,109 @@ function checkAutoStart(){
 function updatePsuUI(){
   const en=document.getElementById('pt1').checked;
   document.getElementById('psu-espnow-panel').style.display=en?'block':'none';
+  const ble=document.getElementById('pt2').checked;
+  document.getElementById('psu-ble-panel').style.display=ble?'block':'none';
+  if(ble)blePoll();
+}
+
+// ── 藍牙電源控制板（GET／POST /psu/ble）──
+// 錯誤碼對應 drivers/ccb_link.h 的 ccb_err_t；狀態對應 psu_ble_state_t
+const BLE_PASS_DEF='0000';   // 控制板的出廠預設密碼：手機 App 會自動帶入，使用者不會看到輸入畫面
+const BLE_ST=['還沒選裝置','連線中…','登入中…','已連線','密碼錯誤'];
+const BLE_ERR=['','密碼錯誤：重新搜尋並輸入正確的密碼（出廠預設 0000）','登入沒有回應','沒有收到有效讀值','設定寫入後讀不回來','目標電壓低於控制板的下限'];
+const BLE_API_ERR={'charging — stop first':'充電中，請先停止','unplug the vehicle first':'請先拔掉充電槍','supply not ready':'電源還沒連上',
+  'voltage out of range':'電壓超出控制板範圍','current out of range':'電流超出控制板範圍（最低通常是 2 A）',
+  'bad password':'密碼最多 32 個字元','controller is powered by this supply':'控制器的電來自這台電源，不能關閉','outlet out of range':'插座電流要填 0（不限）或 5～63 A','device not in the scan list':'請重新搜尋裝置'};
+let bleTimer=null,bleFoundKey='';
+
+function bleMsg(t,bad){const m=document.getElementById('ble-msg');m.textContent=t;m.style.color=bad?'#f55':'#4d4';}
+
+async function blePoll(){
+  clearTimeout(bleTimer);
+  if(!document.getElementById('pt2').checked)return;
+  if(!document.hidden){
+    try{renderBle(await(await fetch('/psu/ble')).json());}catch(e){}
+  }
+  bleTimer=setTimeout(blePoll,2000);
+}
+
+function renderBle(b){
+  const $=id=>document.getElementById(id);
+  $('ble-need-save').style.display=b.running?'none':'block';
+  $('ble-main').style.display=b.running?'block':'none';
+  if(!b.running)return;
+  const st=$('ble-state');
+  st.textContent=(b.name?b.name+'：':'')+(BLE_ST[b.state]||'')+(b.ready?` ${b.rssi}dBm`:'')+(b.err&&b.state!==4?'（'+BLE_ERR[b.err]+'）':'');
+  if(b.state===4)st.textContent+='。'+BLE_ERR[1];
+  st.style.color=b.ready?'#4d4':b.state===4?'#f55':'#db4';
+  $('ble-read').textContent=(b.ready?`約略 ${b.v.toFixed(1)} V　${b.a.toFixed(2)} A　${b.temp_c.toFixed(0)} °C　${b.board}　AC ${b.in_v.toFixed(0)} V ${b.in_a.toFixed(1)} A`:'')
+    +(b.set_v!==undefined?`　設定 ${b.set_v.toFixed(1)} V／${b.set_a.toFixed(1)} A`:'');
+  $('ble-forget-btn').style.display=b.selected?'':'none';
+  const sb=$('ble-scan-btn');sb.disabled=b.scanning;sb.textContent=b.scanning?'搜尋中…':'🔍 搜尋裝置';
+  // 名稱來自無線電，一律用 textContent
+  const key=JSON.stringify(b.found.map(f=>f.id));
+  if(key!==bleFoundKey){
+    bleFoundKey=key;
+    const box=$('ble-found');box.textContent='';
+    b.found.forEach(f=>{
+      const row=document.createElement('div');row.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px';
+      const nm=document.createElement('span');nm.textContent=`${f.name} (${f.rssi}dBm)`;nm.style.cssText='flex:1;min-width:140px;font-size:.85em';
+      const pw=document.createElement('input');pw.type='text';pw.value=BLE_PASS_DEF;pw.maxLength=32;pw.placeholder='控制板密碼';pw.title='預設 0000，改過就填自己的';pw.autocomplete='off';pw.style.width='170px';
+      const bt=document.createElement('button');bt.className='b-scan';bt.textContent='連線';
+      bt.onclick=async()=>{if(await bleAct({action:'select',id:f.id,pass:pw.value}))pw.value=BLE_PASS_DEF;};
+      row.append(nm,pw,bt);box.append(row);
+    });
+  }
+  $('ble-ctl-box').style.display=b.selected?'block':'none';
+  $('ble-ctl').checked=b.control;
+  $('ble-own12').checked=b.own_12v;$('ble-off').disabled=!b.own_12v||!b.ready;
+  const ol=$('ble-outlet');if(!ol.value&&document.activeElement!==ol)ol.value=b.outlet_a;
+  $('ble-pwr').textContent=!b.ready?'':(b.pmax_w>0?`約略可用功率 ${b.pmax_w} W`:'可用功率不限')
+    +'　'+(b.board_w>0?`控制板最大功率 ${b.board_w} W`:'控制板沒有設最大功率')+'　'+(b.control?'充電時會照這個限制':'開啟下面的充電控制後才會用到');
+  const tv=$('ble-tv');
+  if(b.v_min!==undefined){tv.min=b.v_min;tv.max=b.v_max;if(!tv.value&&document.activeElement!==tv)tv.value=b.set_v;}
+  if(b.a_min!==undefined){const ta=$('ble-ta');ta.min=b.a_min;ta.max=b.a_max;if(parseFloat(ta.value)<b.a_min&&document.activeElement!==ta)ta.value=b.a_min;}
+  $('ble-tend').disabled=!b.testing;
+  $('ble-test-st').textContent=b.testing?(b.target_ok?'✓ 已寫入並讀回確認':'寫入中，等待讀回確認…'):'結束測試後，控制板會停在最後寫入的設定。';
+}
+
+async function bleAct(body){
+  try{
+    const r=await(await fetch('/psu/ble',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+    bleMsg(r.ok?'':'✗ '+(BLE_API_ERR[r.error]||r.error||'失敗'),!r.ok);
+    blePoll();
+    return r.ok;
+  }catch(e){bleMsg('✗ 連線錯誤',true);return false;}
+}
+
+function bleForget(){if(confirm('移除這個裝置？密碼會一併刪除，控制也會關閉。'))bleAct({action:'forget'});}
+
+function blePower(on){
+  if(!confirm(on?'開啟電源輸出？輸出端會立刻有電。':'關閉電源輸出？'))return;
+  bleAct({action:'power',on});
+}
+
+async function bleOwn12(el){
+  const on=el.checked;
+  if(on&&!confirm('確定控制器的 12 V 不是從這台電源來的？如果是，關閉輸出後控制器會斷電。')){el.checked=false;return;}
+  if(!await bleAct({action:'own_12v',on}))el.checked=!on;
+}
+
+function bleOutlet(){
+  const a=parseFloat(document.getElementById('ble-outlet').value);
+  bleAct({action:'outlet',a:isNaN(a)?-1:a});
+}
+
+function bleTest(){
+  const v=parseFloat(document.getElementById('ble-tv').value),a=parseFloat(document.getElementById('ble-ta').value);
+  if(!confirm(`把電源設成 ${v} V、${a} A？電源輸出端會立刻改變，請確認沒有接車。`))return;
+  bleAct({action:'test',v,a});
+}
+
+async function bleControl(el){
+  const on=el.checked;
+  if(on&&!confirm('開啟前請先用假負載做過設定測試，確認電壓電流都跟著改變。確定開啟？')){el.checked=false;return;}
+  if(!await bleAct({action:'control',on}))el.checked=!on;
 }
 
 async function startPsuPair(){

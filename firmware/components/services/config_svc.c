@@ -37,6 +37,12 @@ static const char *TAG = "config_svc";
 #define NVS_KEY_PSU_TRANS     "psu_trans"
 #define NVS_KEY_PSU_MAC       "psu_mac"
 #define NVS_KEY_PSU_LTK       "psu_ltk"   // 32 B，配對的長期金鑰（不進 RAM 快取）
+#define NVS_KEY_BLE_ADDR      "ble_addr"  // 7 B：位址類型＋位址
+#define NVS_KEY_BLE_NAME      "ble_name"
+#define NVS_KEY_BLE_PASS      "ble_pass"  // 不進 RAM 快取、不出現在任何 API
+#define NVS_KEY_BLE_CTL       "ble_ctl"
+#define NVS_KEY_BLE_OWN12V    "ble_own12v"
+#define NVS_KEY_BLE_OUTLET    "ble_outlet" // 插座電流上限 0.1 A
 #define NVS_KEY_DEV_NAME      "dev_name"
 #define NVS_KEY_OLED_LANG     "oled_lang"
 #define NVS_KEY_OLED_ANIM     "oled_anim"
@@ -194,11 +200,21 @@ esp_err_t config_svc_init(void)
 
     {
         uint32_t tmp;
-        s_cfg.psu_transport = (hal_nvs_get_u32(NVS_NS, NVS_KEY_PSU_TRANS, &tmp) == ESP_OK && tmp <= 1)
+        s_cfg.psu_transport = (hal_nvs_get_u32(NVS_NS, NVS_KEY_PSU_TRANS, &tmp) == ESP_OK && tmp <= 2)
                               ? (uint8_t)tmp : 0;
         size_t mac_len = 6;
         s_cfg.psu_paired = (hal_nvs_get_blob(NVS_NS, NVS_KEY_PSU_MAC,
                                              s_cfg.psu_peer_mac, &mac_len) == ESP_OK && mac_len == 6);
+        size_t al = sizeof s_cfg.ble_addr;
+        s_cfg.ble_set = (hal_nvs_get_blob(NVS_NS, NVS_KEY_BLE_ADDR, s_cfg.ble_addr, &al) == ESP_OK
+                         && al == sizeof s_cfg.ble_addr);
+        if (hal_nvs_get_str(NVS_NS, NVS_KEY_BLE_NAME, s_cfg.ble_name, sizeof s_cfg.ble_name) != ESP_OK)
+            s_cfg.ble_name[0] = '\0';
+        bool b;
+        s_cfg.ble_control = s_cfg.ble_set && (hal_nvs_get_bool(NVS_NS, NVS_KEY_BLE_CTL, &b) == ESP_OK) && b;
+        s_cfg.ble_own12v = (hal_nvs_get_bool(NVS_NS, NVS_KEY_BLE_OWN12V, &b) == ESP_OK) && b;
+        uint32_t da;
+        s_cfg.ble_outlet_da = hal_nvs_get_u32(NVS_NS, NVS_KEY_BLE_OUTLET, &da) == ESP_OK && da <= 630 ? (uint16_t)da : 150;
     }
 
     {
@@ -453,6 +469,49 @@ esp_err_t config_svc_set_psu(uint8_t transport, const uint8_t *peer_mac_6, bool 
     esp_err_t r = hal_nvs_set_u32(NVS_NS, NVS_KEY_PSU_TRANS, transport);
     if (peer_mac_6) r |= hal_nvs_set_blob(NVS_NS, NVS_KEY_PSU_MAC, mac, 6);
     return r;
+}
+
+void config_svc_get_ble_pass(char out[33])
+{
+    if (hal_nvs_get_str(NVS_NS, NVS_KEY_BLE_PASS, out, 33) != ESP_OK) out[0] = '\0';
+}
+
+esp_err_t config_svc_set_ble(const uint8_t *addr_7, const char *name, const char *pass)
+{
+    // 換裝置、換密碼都把控制關掉：每一台都要重新做過假負載測試才打開。先關再改，中途斷電也不會留著開
+    esp_err_t r = config_svc_set_ble_control(false);
+    if (addr_7) {
+        r |= hal_nvs_set_blob(NVS_NS, NVS_KEY_BLE_ADDR, addr_7, 7);
+        r |= hal_nvs_set_str(NVS_NS, NVS_KEY_BLE_NAME, name);
+        r |= hal_nvs_set_str(NVS_NS, NVS_KEY_BLE_PASS, pass);
+    } else {
+        r |= hal_nvs_set_blob(NVS_NS, NVS_KEY_BLE_ADDR, "", 1);    // 長度不是 7 = 沒有裝置
+        r |= hal_nvs_set_str(NVS_NS, NVS_KEY_BLE_PASS, "");
+    }
+    CFG_WRITE_BEGIN();
+    s_cfg.ble_set = addr_7 != NULL;
+    if (addr_7) memcpy(s_cfg.ble_addr, addr_7, 7);
+    strlcpy(s_cfg.ble_name, addr_7 ? name : "", sizeof s_cfg.ble_name);
+    CFG_WRITE_END();
+    return r;
+}
+
+esp_err_t config_svc_set_ble_control(bool on)
+{
+    s_cfg.ble_control = on;
+    return hal_nvs_set_bool(NVS_NS, NVS_KEY_BLE_CTL, on);
+}
+
+esp_err_t config_svc_set_ble_outlet(uint16_t da)
+{
+    s_cfg.ble_outlet_da = da;
+    return hal_nvs_set_u32(NVS_NS, NVS_KEY_BLE_OUTLET, da);
+}
+
+esp_err_t config_svc_set_ble_own12v(bool on)
+{
+    s_cfg.ble_own12v = on;
+    return hal_nvs_set_bool(NVS_NS, NVS_KEY_BLE_OWN12V, on);
 }
 
 bool config_svc_get_psu_ltk(uint8_t ltk_32[32])

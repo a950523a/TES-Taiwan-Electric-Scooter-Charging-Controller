@@ -3,6 +3,8 @@ idf_component_register(
         "can_driver.c"
         "adc_driver.c"
         "psu_driver.c"
+        "psu_ble.c"
+        "ccb_link.c"
         "display_driver.c"
         "oled_font_zh12.c"
         "led_driver.c"
@@ -19,4 +21,5 @@ idf_component_register(
         u8g2_idf
         esp_wifi
         esp_timer
+        bt
 )

@@ -468,7 +468,7 @@ opposite polarity (1 = stopped). Labels fixed; the transmitted values are unchan
 | 0x501 | Vehicle -> Charger | SOC, max charge time, ETA |
 | 0x5F0 | Vehicle -> Charger | Emergency flags |
 | 0x508 | Charger -> Vehicle | Charger status, available voltage/current |
-| 0x509 | Charger -> Vehicle | Actual output voltage/current, remaining time |
+| 0x509 | Charger -> Vehicle | Actual output voltage/current, remaining time, rated power (= Max Voltage x Max Current, follows the settings; computed only at boot until 2026-12-25) |
 | 0x5F8 | Charger -> Vehicle | Emergency stop |
 
 **Outside the standard — `services/vehicle_ext.c` (2026-12-25, for vehicle identification).** TES-0D-02-01 table 15/16
@@ -482,6 +482,10 @@ It holds the last connection and is cleared when the next session starts.
 bytes, extra IDs); a byte that changed during the session prints as `--`. **No vehicle has been recorded yet**, so there is no matching
 table: record `SIG` per vehicle first. The byte order of the 16-byte identifiers (0x580 first) is an assumption.
 Extended (29-bit) IDs are not told apart from standard ones by `can_driver`. Host test: `firmware/test/test_vehicle_ext.c`.
+
+**I2C uses the `i2c_master` driver; never go back to the legacy `driver/i2c.h` (2026-12-26).** The legacy driver enables the interrupt before it
+sets `status`; an ISR in that gap returns without clearing it and is re-entered forever, until the interrupt watchdog resets the charger (`int_wdt`).
+Captured on a real unit under heavy radio load. It can happen in any mode, only less often.
 
 **V2 Hardware GPIO (for reference):** buttons (39-42), LEDs (5-7), relays (9-11), CAN (17/18), I2C SDA/SCL (16/15), PSU UART (43/44). ADS1115 at 0x48. CP divider: 150 Ω / 51 Ω.
 
@@ -709,6 +713,11 @@ assets, the Home Assistant (ESPHome) switch (off by default), vehicle CAN conten
 relay no longer opening for 10 ms on PRE_CHARGE -> CHARGING. Checked with a real vehicle on V1.3 the same day: start,
 one relay closing, charging, CAN extras. Not checked by then: the end of a session, a real Home Assistant.
 
+**v3.8.0 (2026-12-29):** the Bluetooth control board as a PSU (off unless selected), automatic pause and resume for it, per-battery charge
+records (Beta), the vehicle's own stop at 100 % counts as complete, 0x509 rated power follows the settings, the `i2c_master` driver, and a
+crash record in `/hw.json`. In the PC simulator the 12 scenarios for the other supplies give line-by-line the same output as v3.7.0's state machine.
+Not seen on a vehicle: the OLED pause screens and the completion screen after a charge to 100 %; also open is the list at the end of the Bluetooth section.
+
 Pushing `main` deploys GitHub Pages, which republishes `tes_charger_flash.bin` on the public first-flash tool,
 so a push is what puts a release in front of users. **`main` carries firmware only** (hardware left this repo
 2026-10-04, see **Hardware**). Never fast-forward `main` to `dev` — merge with a merge commit.
@@ -874,6 +883,88 @@ OLED status screen:
 - **Volt 模式**：第二行 `54.2V/100.0V`（即時/目標電壓），第三行 `SOC:72%  1h23m`
 - **Timer 模式**：第二行 `54.2V  12.3A`，第三行 `SOC:72%  1h23m/2h00m`（已充時間/目標充電時長）
 - **kWh 模式**：第二行 `54.2V  12.3A`，第三行 `0.85/1.5kWh  1h23m`（已充入/目標＋剩餘時間；沒接 PSU 時 `~0.85/1.5kWh`，≥10 kWh 改一位小數）。SOC 放不下，網頁與 App 有
+
+### Bluetooth control board as the PSU (2026-12-26, branch `feat/ble-psu`; login, readings, reconnect and set-points, charging a vehicle and loss while charging verified on hardware)
+
+`psu_transport` = 2. The charger is a BLE central (NimBLE) to a control board that drives a rectifier module.
+Files: `ccb_link.c` (protocol, login, set/read-back logic; pure C, `test/test_ccb_link.c`), `psu_ble.c` (scan,
+connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it to `psu_status_t`).
+
+- **The board keeps its output on after Bluetooth drops** (measured by the user). So a link loss while charging opens the
+  main relay (`FAULT_SRC_PSU_LOST`), and the first thing written after reconnecting is the lowest current (the board's minimum, 2 A here).
+  Stopping also means "lowest current", never output off: the charger's own 12 V comes from the same output.
+- **Control is off by default** (NVS `ble_ctl`), and changing the device or password turns it off again. Off =
+  readings only: the state machine sees "no PSU to depend on" (`monitor_only`) but uses the measured current.
+  On = `psu_slow_link` + `psu_not_ready`: the relay cannot close until the values are written **and read back**;
+  10 s without that → `PSU_LOST` with `ctx_b` 0x4000. ENDING opens the main relay at once (it used to wait ≤ 4 s for the current, see below); over-current is
+  6 s, longer while the current still falls (readings arrive once a second). No current cap of our own (author, 2026-12-27; was 15 A): the limit is available power ÷ output voltage, and the board's own reported maximum. Tests: `test/test_slow_psu.c`.
+- **Only two commands are ever written: `A8` (voltage + current) and `A6` (output on/off, by hand only)** (user's decision, 2026-12-26). Never the
+  power limit, calibration or any other board setting; the test fails on any other command. **Off is refused unless `ble_own12v` is set**: on today's
+  hardware the charger's 12 V comes from this output, so off cuts the charger itself. Output off also counts as `psu_not_ready`. The board's maximum power is read (`FF` float 11) and only used.
+- **Automatic power** (same rule as LianMing's `$PWR`): `ccb_power_w()` = min(AC V as measured, at most 110/220) × outlet limit × 0.92, and the
+  board's maximum power; AC unreadable = 110 V. Reported in `psu_status_t.pmax_w`, so `psu_driver_current_cap_01a()` lowers the current as for
+  the other supplies. Only with control on. Outlet limit: NVS `ble_outlet`, default 15 A, 0 = none, set with `POST /psu/ble {action:"outlet",a}`.
+- **Readings from this board are labelled 「約略」, never 「預估」** (author, 2026-12-27): they are real measurements, only not precise. `psu_status_t.approx` → `psu_approx`
+  in `/status` and MQTT; stored as `energy_estimated` = 2, `BATT_F_APPROX`, `approx_sessions`. Applies to the current and everything computed from it (power, Wh, Ah,
+  battery capacity, resistance, available power). Output voltage is our own ADC, so it has no label. The OLED has no room: `~` in front of the number.
+- The user enters their own device password. NVS only: never in a log, `GET /config` or `GET /psu/ble`.
+- **I2C uses the `i2c_master` driver; never go back to the legacy `driver/i2c.h` (2026-12-26).** With Bluetooth on, a scan soon after boot
+  reset the controller (`int_wdt`). The crash record showed the legacy ISR re-entered forever with END_DETECT raw + enabled: the driver enables
+  the interrupt before it sets `status`, and an ISR in that gap returns without clearing it. Bluetooth only made the gap easier to hit.
+  **Connecting (2026-12-26, on hardware):** the board answers "discover service by UUID" with not found, so `psu_ble.c` lists all services
+  and picks FFF0 itself. Every connection step goes to the `/hw.json` netlog as `ble` (a = `STEP_*` in `psu_ble.c`, b = error or UUID). Link, MTU 255,
+  services and subscription work; login with a blank password is refused: the `FF` reply has status 0
+  (`STEP_LOGIN_RX` in the netlog; type, length and status only, never content). The phone app sends a saved password by itself, so "no password prompt"
+  does not mean "no password". The web page prefills the factory default `0000` (visible, editable); the API has no default.
+  Read-only checks passed on hardware (2026-12-26): login, 101 V against 100.6 V on our ADC, 0 A at no load, reconnect in about 9 s after 3 reboots.
+  Set and read-back passed with no load (101 → 100 → 90 → 101 V, confirmed ~1.3 s, our ADC follows in 2–3 s). **The board's minimum current is 2 A**: 1 A is written
+  as 2 A, so "lowest current" means 2 A and a vehicle request below 2 A cannot be followed.
+  **Charging a vehicle passed (2026-12-26, 3 and 10 A):** the real current follows the vehicle's request. The board ramps slowly: about 2 s
+  until it starts to move, then ~1 A/s both ways (0 → 10 A in ~12 s). Stop: current down, relay open after 2–4 s. Loss while charging
+  (forced with `POST /psu/ble {action:"reconnect"}`): relay open in the same tick, `PSU_LOST`, connected again after ~5 s, board at 2 A.
+  - **For this supply `output_voltage()` uses our ADC, not the Bluetooth reading.** The reading was still the no-load voltage 1 s after the start,
+    above the vehicle's limit, and ended the charge as "voltage reached".
+  - **Auto Volt follows the board's own set voltage** (`psu_status_t.set_v_01v`). Writing back what the ADC measured lost 0.3–0.4 V per reboot (101 → 100.7 → 100.3).
+  - Start current = min(5 A, user limit); it used to be 5 A even with a 3 A limit.
+  - **Over-current wait (author agreed, 2026-12-26):** a 10 → 5 A step was still at 7.03 A (margin: 7.0) after ~5.8 s. So after `OC_SLOW_MS` (6 s) it keeps
+    waiting while the reading still falls (≥ 0.3 A within 2.5 s), at most `OC_SLOW_MAX_MS` (20 s). A current that does not fall stops at 6 s as before.
+    On a vehicle (2026-12-27): 10 → 3 A passed.
+  - **High current passed (2026-12-27, V1.1/V1.2 board, SOC 7–20 %):** 10, 20, 30, 40 and 53 A, ~4.7 kW DC, 220 V / 23 A AC. Ramp 1–2 A/s, no Bluetooth loss in 6 min.
+  - **Power-derived limit passed (2026-12-27, SOC 22–38 %):** Max Current 65 A, 5290 W available → 58.5 A, falling to 57.5–58 A as the voltage rose; ~5.2 kW held 4 min,
+    ~25 A AC, no Bluetooth loss. Stepping Max Current 45/32/20/8/3 A (15 s each) and then stopping: no over-current fault, only 3 A left at the stop.
+  - **The vehicle aborts when its request drops faster than the board can follow (2026-12-27).** At SOC 80 % the request went 54.3 → 33 A in one step;
+    the board only started down after ~3 s and still read 51.4 A at 5.0 s, when the vehicle sent 0x500 fault 0x09 (supply system + current difference) and opened its contactor.
+    Recorded as stop reason 4 (BMS). Steps of up to 13 A were accepted the same day. Drop points differ per vehicle, battery and temperature, so they are not predicted.
+    **Automatic resume (author, 2026-12-27, `tes_sm/slow_retry.c`):** slow supply only; the vehicle ended the charge (permit withdrawn or 0x500 fault, bits 0/3 only) while the output was
+    ≥ 3 A above its last request → 10 s after IDLE a normal START with that request as the limit. Lower limit each time, at most 5, not below 3 A; STOP during the wait cancels,
+    START resumes at once. Energy/timer stop targets keep counting across resumes. **The whole run is one history entry** (author, 2026-12-27): same `session_id`, curve, log and battery record; see "Pauses" under Charge Session History. `/status`: `resume_cap`, `resume_count`, `resume_wait_s`.
+    **Pausing first (author, 2026-12-28, same file; passed on a vehicle the same day: 54 → 33 A at SOC 80 % and 33 → 16 A at 95 %, charging again after 16 s both times):** when the vehicle's own request falls by more than 15 A within 1 s (held 0.3 s,
+    output still ≥ 3 A above it, request ≥ 1 A below our limit so that a user lowering Max Current does not count), `slow_retry` asks the state machine for a normal stop
+    (`tes_sm_inputs_t.slow_pause`, recorded as `STOP_REASON_BMS`) instead of waiting ~5 s for the abort, then resumes the same way: 10 s in IDLE, the new current written and read
+    back, START. The vehicle logs no fault. Smaller steps, or a fifth
+    pause already used, fall back to the behaviour above. Pauses made by us carry `PAUSE_OWN_STOP` (bit 7 of `fault`; `/history` `own: true`; log `PAUSE #n (charger)`).
+    15 A (`SLOW_STEP_01A`, author, 2026-12-28; first 10 A): steps of up to 13 A were accepted on 2026-12-27.
+  - **Our contactor opens first, the vehicle's second (author, 2026-12-28: the wear belongs on our side).** Closing is the other way round: vehicle first, ours 250 ms after its 0x500
+    contactor bit. With this supply ENDING used to wait ≤ 4 s for the current, which reversed the order: the board only starts to lower the current after ~2 s, while the vehicle
+    opened at ~0.7 s (output voltage jumps; seen at 53, 54 and 33 A) and ours at 3.3–4 s. ENDING now opens our relay within 20 ms for `psu_slow_link`, under load.
+    Expected to be easy on the contacts because the board's voltage limit is only a few volts above the battery, but not measured. On a vehicle (2026-12-28, pause at SOC 80 %, 54 A flowing): ours opened 10 ms after the stop; 0x500 still said the vehicle contactor was closed at 190 ms. Charging again after 14 s. Same at SOC 95 % (33 A) and at the end of the charge: 9-10 ms.
+  - **OLED during a pause (author, 2026-12-28: the screen did not show what the charger was doing).** `display_svc.c` `render_resume()` reads `g_slow_retry`: title
+    暫停調整電流 / ADJUSTING, old -> new current, then stopping / countdown / waiting for the supply; afterwards 自動續充 / RESUMING through the handshake. It takes priority over
+    standby and over a fault that is about to be resumed, and the LED stays "charging". While charging with this supply the title says 等電源出力, 電流上升中 or 電流下降中 (≥ 1 A in 1.5 s).
+    Other supplies: unchanged. Installed 2026-12-28; the pause screens not yet seen on a real pause.
+  Full charge passed (2026-12-28, 56 -> 100 %, two pauses, one history record). Not tested: output on/off, a real radio loss (power cut, distance).
+  Verified on the charger: 8 reboots, 60 scans right after boot, no reset (before: nearly every boot). Still open: one I2C transfer takes ~270 ms on some boots
+  (UART mode too), with 2 failed ADC readings; the driver keeps the last value. Cause not looked into. `/hw.json`: `i2c_err`, `i2c_max_ms`.
+- **Crash record:** `crash_rec.c` wraps `esp_panic_handler` and keeps both cores' backtraces, interrupt and I2C0 registers in RTC memory; after
+  the reboot `/hw.json` has `crash` (gone after a power cut). Decode with `xtensa-esp32s3-elf-addr2line -pfiaC -e tes_charger.elf <addresses>` and the .elf of the same
+  build. A frame in the Bluetooth ISR below `_xt_lowint1` can be a leftover (EPC_1 is overwritten by nested window exceptions).
+  A crash within 30 s of an update rolls back to the previous version.
+- **Known: firmware upload over WiFi is slow in Bluetooth mode** (shared radio): 2 of 3 uploads broke off after ~48 s at -73 dBm. Nothing is installed when that
+  happens. Workaround: switch the PSU connection to UART, reboot, upload, switch back.
+- WiFi must use `WIFI_PS_MIN_MODEM` with Bluetooth on (coexistence); other transports keep `WIFI_PS_NONE` and give the
+  Bluetooth memory back (`esp_bt_mem_release`).
+- **`sdkconfig.defaults` changed: move the old `sdkconfig` away before building**, or Bluetooth stays off and it won't compile.
+- Unknown until tested: whether set commands wear the board's flash, how fast they act, WiFi/BLE coexistence, RAM.
 
 ### OLED: Chinese, animations, screensaver (2026-10-17)
 
@@ -1131,7 +1222,7 @@ Config namespace `"tes_cfg"`. See `config_svc.c` for the full list; keys explici
 | `dev_name` | str[24] | "" | 裝置顯示名稱；空 = 顯示 `TES Charger <id>`。不影響主機名 |
 | `sess_seq` | uint32 | 0 | (namespace `tes_hist`) 充電 session 流水號，供 trace_svc 使用 |
 
-Charge history: namespace `"tes_hist"`, blob key `"log"` (**644 bytes**, 20 × `charge_record_t` circular buffer; the 564- and 484-byte older formats are migrated on boot). Same namespace: `"energy"` (868-byte monthly totals, `energy_book_t`; the 580-byte one without Ah is migrated), `"eff"` (u32, PSU efficiency % for the cost estimate, default 90) and `"price"` (u32, NT$/kWh × 100, 0 = no cost estimate). See Charge Session History.
+Charge history: namespace `"tes_hist"`, blob key `"log"` (**644 bytes**, 20 × `charge_record_t` circular buffer; the 564- and 484-byte older formats are migrated on boot). Same namespace: `"pauses"` (4 + 16 × n bytes, see Pauses), `"energy"` (868-byte monthly totals, `energy_book_t`; the 580-byte one without Ah is migrated), `"eff"` (u32, PSU efficiency % for the cost estimate, default 90) and `"price"` (u32, NT$/kWh × 100, 0 = no cost estimate). See Charge Session History.
 
 ---
 
@@ -1171,6 +1262,8 @@ re-evaluated every second in IDLE, so turning the knob down clears it.
 
 ### Stop Mode
 Four mutually exclusive termination conditions (NVS key `stop_m`). SM checks in `run_monitoring()`:
+- **The vehicle ending the charge at 100 % counts as complete (author, 2026-12-28):** permit withdrawn + SOC 100 (also when the SOC frame comes a little later, in ENDING), no
+  0x500 fault, posture OK → `STOP_REASON_NORMAL` instead of BMS, so the completion screen and green LED show. Only the recorded reason changes, not when it stops.
 - `STOP_MODE_SOC=0`: BMS SOC ≥ target_soc
 - `STOP_MODE_VOLTAGE=1`: output voltage ≥ stop_voltage_01v/10.0 (NVS key `stop_v`)
 - `STOP_MODE_TIMER=2`: charge_elapsed_ms ≥ charge_timer_min × 60000 (NVS key `timer_m`)
@@ -1309,7 +1402,7 @@ firmware never sends display text for it, and `notify_url` does not get these.
 without cluttering the UI, so it is never a column or a chart of its own: a small grey second line under
 the Wh figure (live card, history row; same in the app via `Metric`'s `sub`), and in the monthly header
 `本月充入 9.87 kWh（117 Ah，7 次）` plus the bar tooltip. Not on the OLED. Battery-health estimation from
-Ah ÷ ΔSOC was discussed and **not** done: TES gives SOC only, and whether the BMS's SOC reflects ageing is
+Ah ÷ ΔSOC is only shown as an estimate (see Battery records): TES gives SOC only, and whether the BMS's SOC reflects ageing is
 unknown (test on an aged pack first). Live value: `tes_snapshot_t` lives in the TES-Protocol submodule, so
 it is not extended — `task_tes_sm` writes `volatile float g_session_ah`, read by `/status` `ah` and MQTT
 `ah`. Records from before have no Ah: stored as `ah = -1`, `/history` then **omits** `ah` and the UI shows
@@ -1362,11 +1455,39 @@ the 564-byte dated format (`session_log_v2_t`, Ah −1) and the 484-byte `charge
 month book (`energy_book_v1_t`) likewise (Ah 0, `ah_sessions` 0). Anything else unrecognised starts
 fresh. Next time the record changes, add another branch there rather than discarding.
 
+**Pauses (`pause_log.c`, pure, host-tested, 2026-12-27).** An automatic resume does not end the session: `task_tes_sm` closes the record only when
+`slow_retry_session_open()` is false, so energy, Ah, charging seconds (pauses excluded), SOC start, trace and battery record run on. Each pause is kept as a 16-byte
+`charge_pause_t` (seconds since the start, seconds until resumed or 0, SOC, requested and actual current, 0x500 fault bits + bit 7 = our own stop) in NVS `tes_hist`/`pauses` (max 40, oldest dropped,
+only the used length is written), handed over with `log_svc_set_pauses()` because the event payload is full. `/history` adds `pauses: [{t,gap,soc,req,cur,fault}]` only when there are any.
+Web and app list them under the row and shade them in the curve; the log has `PAUSE #n` / `RESUME #n`. `EVT_TES_STATE_CHANGED` `payload[2]` = 1 marks a pause: `notify_svc` sends nothing
+for it. If the wait is cancelled or given up, the record closes on that tick and one more state event goes out (FAULT if it had ended with a fault). STOP during the wait records "stopped by user".
+
 `GET /history` returns newest-first JSON array (max 20 entries), each with a
 `session_id` linking to the trace buffers below, plus `fault_source` / `fault_ctx_a` and
 `start_epoch` (0 = unknown; shown as the 日期 column).
 The web UI renders those through the same `FAULTS[]` table as the live fault panel, so
 a fault stop reads "充電槍鬆脫" rather than a bare "故障".
+
+### Battery records (`battery_log`, 2026-12-25, Beta)
+
+One record per charge, grouped by the battery's own ID, to see how a battery ages. **Display only: never
+feed it into charging decisions.** The data comes from frames outside the standard (`vehicle_ext`), decoded
+from one real vehicle, so the meaning is inferred: 0x623 + 0x624 = 16 ASCII bytes of ID, 0x625 = pack voltage
+(bytes 1–2, LE, 0.1 V), last two digits of the highest / lowest cell mV (bytes 4 / 5), temperature (byte 6).
+A vehicle without them, or whose 0x625 differs from our output voltage by > 6 V for 5 s, gets no record.
+
+- **Capacity** = Ah between the first and last SOC step ÷ SOC change; needs ≥ 10 steps. SOC may be the BMS's own
+  coulomb count with a fixed capacity, so this can miss ageing. `meas` false = current was the Max Current setting;
+  the UI then says 預估 and shows no percentage of the rated capacity.
+- **Cell resistance** = cell-voltage change 20 s after a current step of ≥ 3 A (the PSU ramps for ~15 s; 10 s read
+  half the real value on the recording). Only compare records taken the same way.
+- **Spread** uses two digits, so ≥ 100 mV wraps and cannot be told apart.
+- `batt_book_warn()`: ≥ 4 records, last two vs first two, resistance × 1.5 or spread × 2 and > 30 mV. The limits are
+  guesses; no aged pack has been measured yet.
+- Storage: NVS `tes_batt`/`book`, one 700-byte blob (6 batteries, 24 records; when full, the oldest record of the
+  battery that has the most goes). **Changing the structs needs a migration.** `task_tes_sm` samples at 1 Hz and hands
+  the record over; `task_log` writes flash. IDs identify a vehicle's battery: use made-up ones in tests and docs.
+- Tests: `test/test_battery_log.c`; with a file name it replays a recording (format in its header).
 
 ### Charge Curve + Detailed Log (`trace_svc`)
 
@@ -1537,6 +1658,8 @@ PRE_CHARGE / CHARGING, off otherwise. Google Home / Apple Home only see it throu
   flips back. It never clears a fault.
 - mDNS `_esphomelib._tcp`; **TXT `mac` is required** or HA refuses the discovery. `object_id` `charging`, the key
   and the MAC identify the entity in HA: do not change them.
+- **Quick-set buttons live on the HA side**, not in the firmware (the user, 2026-12-25: no sliders, they would duplicate
+  the web UI): `docs/home-assistant-buttons.yaml` calls `POST /config` through `rest_command`.
 - Adding a sensor later = one ListEntities message + one state message in `esphome_api.c`.
 - `CONFIG_LWIP_MAX_SOCKETS` went 10 → 16 for this (httpd uses `max_open_sockets` 7 + 3).
 
@@ -2114,8 +2237,10 @@ shows 離線 without affecting the others.
 | POST | `/stop` | Sends `EVT_BUTTON_STOP` to `g_btn_event_queue` |
 | POST | `/ota` | Pull firmware from URL (default: GitHub Releases latest) |
 | POST | `/ota/upload` | Upload binary (`application/octet-stream`); progress via `/status` |
-| GET | `/history` | Last 20 charge sessions (newest-first), incl. `start_epoch`, `session_id`, `fault_source`, `fault_ctx_a`, `ah` (absent on records from before 2026-10-22) |
+| GET | `/history` | Last 20 charge sessions (newest-first), incl. `start_epoch`, `session_id`, `fault_source`, `fault_ctx_a`, `ah` (absent on records from before 2026-10-22), `pauses` (only when the charge was resumed automatically) |
 | GET | `/energy` | Monthly energy `{"months":[{"ym","wh","est_wh","sessions","est_sessions","ah","ah_sessions"}],"undated","psu_eff","kwh_price"}`, oldest first, ≤ 36 months |
+| GET | `/battery` | Battery records `{"cur","batteries":[{"id","rated_ah","warn","sessions":[{"start_epoch","soc0","soc1","ah","cap_ah"?,"r_mohm"?,"dv_mv","dv_soc","temp","meas"}]}]}`, sessions oldest first; `warn` 1 = resistance, 2 = spread |
+| POST | `/battery` | `{"id","rated_ah"}` — rated capacity 1–500, 0 = clear |
 | GET | `/trace` | Charge-curve samples for a session + session list (chunked) |
 | GET | `/tracelog` | Timestamped value-change log for a session (chunked) |
 | GET | `/i18n.js`, `/i18n-en.js` | Language switch for the web pages, and the Chinese → English dictionary (English mode only) |
@@ -2129,6 +2254,8 @@ shows 離線 without affecting the others.
 | POST | `/reboot` | Restart after 500 ms. **409** while charging (PARAM_EXCHANGE … ENDING) — `restart_svc`, same reason as the OTA check; an unreadable state counts as busy. The web UI button confirms first, then waits for the unit to come back and reloads |
 | POST | `/psu/pair` | Start ESP-NOW pairing (requires psu_transport=1, charger idle); progress and code in `/status` → `psu_pair` |
 | POST | `/psu/pair/confirm` | `{"accept":true}` = codes match, `false` = cancel (same as START / STOP on the unit) |
+| GET | `/psu/ble` | Bluetooth control board: state, readings, set values, scan list (`psu_transport` = 2). Never contains the password |
+| POST | `/psu/ble` | `{"action":"scan"\|"select"\|"forget"\|"control"\|"test"\|"test_end"}` — select: `id`, `pass`; control: `on`; test: `v`, `a`. Refused while charging; test also needs CP off |
 | GET | `/mqtt/link` | Cloud PWA URL with broker/topic fragment |
 | GET | `/hw` | Hardware status page (board drawing + live pin/ADC/PSU/CAN/system state) |
 | GET | `/hw.json` | Data for `/hw`, polled every 500 ms |
@@ -2293,6 +2420,7 @@ firmware/
 |   |   +-- hwtest_svc.c/.h     bench test mode: request + lease (conditions live in task_tes_sm.c)
 |   |   +-- notify_svc.c/.h     push notification service (v3.1.0)
 |   |   +-- log_svc.c/.h        charge session history (v3.1.0)
+|   |   +-- pause_log.c/.h      where and why an automatically resumed charge paused
 |   |   +-- mqtt_svc.c/.h       MQTT remote monitoring (v3.2.0)
 |   |   +-- scheduler_svc.c/.h  scheduled charging (v3.4.0)
 |   |   +-- ota_svc.c/.h        OTA, online and upload, one shared state (2026-10-27)

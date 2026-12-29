@@ -1,0 +1,57 @@
+# Home Assistant 快速設定按鍵（韌體不用改，走充電樁的 POST /config）
+#
+# 安裝：
+#   1. 存成 HA 設定資料夾的 packages/tes_charger.yaml，configuration.yaml 加：
+#        homeassistant:
+#          packages: !include_dir_named packages
+#   2. 找不到 tes-charger.local 的話，把下面的網址改成充電樁的 IP
+#   3. 重新啟動 Home Assistant
+#   4. 儀表板新增「手動設定」卡片，貼上本檔最下面那段（去掉每行開頭的 #）
+#
+# 電流：沒接可程式電源時，這只改充電樁的設定，電源旋鈕要自己轉到一樣的值。
+# 要加別的數值，照著複製一段 script 改數字即可。電流 1–100 A、SOC 20–100 %。
+
+rest_command:
+  tes_config:
+    url: "http://tes-charger.local/config"
+    method: post
+    content_type: "application/json"
+    headers:
+      X-TES-Request: "1"
+    payload: "{{ settings | to_json }}"
+
+script:
+  tes_5a:
+    alias: "充電樁 5 A"
+    icon: mdi:current-dc
+    sequence:
+      - action: rest_command.tes_config
+        data: { settings: { max_current: 5 } }
+  tes_10a:
+    alias: "充電樁 10 A"
+    icon: mdi:current-dc
+    sequence:
+      - action: rest_command.tes_config
+        data: { settings: { max_current: 10 } }
+  tes_soc80:
+    alias: "充到 80%"
+    icon: mdi:battery-80
+    sequence:
+      - action: rest_command.tes_config
+        data: { settings: { stop_mode: 0, target_soc: 80 } }
+  tes_soc100:
+    alias: "充到 100%"
+    icon: mdi:battery
+    sequence:
+      - action: rest_command.tes_config
+        data: { settings: { stop_mode: 0, target_soc: 100 } }
+
+# ── 儀表板卡片 ──
+# type: grid
+# columns: 4
+# square: false
+# cards:
+#   - { type: button, name: "5 A",  icon: "mdi:current-dc",  tap_action: { action: perform-action, perform_action: script.tes_5a } }
+#   - { type: button, name: "10 A", icon: "mdi:current-dc",  tap_action: { action: perform-action, perform_action: script.tes_10a } }
+#   - { type: button, name: "80%",  icon: "mdi:battery-80",  tap_action: { action: perform-action, perform_action: script.tes_soc80 } }
+#   - { type: button, name: "100%", icon: "mdi:battery",     tap_action: { action: perform-action, perform_action: script.tes_soc100 } }

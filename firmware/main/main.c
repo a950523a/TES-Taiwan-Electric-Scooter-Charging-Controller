@@ -13,6 +13,7 @@
 #include "services/network_svc.h"
 #include "services/notify_svc.h"
 #include "services/log_svc.h"
+#include "services/battery_log.h"
 #include "services/trace_svc.h"
 #include "services/mqtt_svc.h"
 #include "services/esphome_svc.h"
@@ -264,6 +265,7 @@ void app_main(void)
     }
     notify_svc_init();
     log_svc_init();
+    battery_log_init();
     // trace buffer 配置在 PSRAM；失敗只會停用曲線/Log，不影響充電
     if (trace_svc_init() != ESP_OK) {
         ESP_LOGW(TAG, "trace_svc unavailable — charge curve/log disabled");
@@ -341,15 +343,24 @@ void app_main(void)
         uint8_t ltk[32];
         bool have_ltk = config_svc_get_psu_ltk(ltk);
         psu_driver_set_pair_callback(on_psu_paired);
-        esp_err_t r = psu_driver_set_transport(
-            (psu_transport_t)cfg->psu_transport,
-            cfg->psu_paired ? cfg->psu_peer_mac : NULL,
-            have_ltk ? ltk : NULL
-        );
+        esp_err_t r;
+        if (cfg->psu_transport == PSU_TRANSPORT_BLE) {
+            char pass[33];
+            config_svc_get_ble_pass(pass);
+            psu_driver_set_ble_outlet(cfg->ble_outlet_da);
+            r = psu_driver_start_ble(cfg->ble_set ? cfg->ble_addr : NULL, pass, cfg->ble_control);
+            memset(pass, 0, sizeof pass);
+        } else {
+            r = psu_driver_set_transport(
+                (psu_transport_t)cfg->psu_transport,
+                cfg->psu_paired ? cfg->psu_peer_mac : NULL,
+                have_ltk ? ltk : NULL
+            );
+        }
         memset(ltk, 0, sizeof ltk);
         if (r != ESP_OK) {
-            ESP_LOGE(TAG, "PSU transport init failed: %s — falling back to UART",
-                     esp_err_to_name(r));
+            ESP_LOGE(TAG, "PSU transport %u init failed: %s",
+                     cfg->psu_transport, esp_err_to_name(r));
         }
     }
 

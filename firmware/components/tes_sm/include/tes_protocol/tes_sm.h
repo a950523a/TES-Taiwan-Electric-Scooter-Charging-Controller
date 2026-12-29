@@ -40,6 +40,15 @@ typedef struct {
     // 電源能不能被命令（節點接受 SET 電流）。不能命令（旋鈕電源＋量測節點）時才做硬過電流保護：
     // 可命令的電源電流由我們設定，旋鈕電源只能靠停機
     bool     psu_commandable;
+    // 反應慢的可命令電源（藍牙控制板，2026-12-26）：讀值約 1 秒一筆，而且斷線後會繼續輸出。
+    // true 時 ENDING 不等電流降下來、立刻斷開主繼電器（要搶在車端接觸器之前），並且照樣做過電流判斷（對車端請求，不是對最大電流設定）
+    bool     psu_slow_link;
+    // 要靠命令的電源還沒準備好（還沒連上，或設定值還沒寫入並讀回確認）：主繼電器先不閉合。
+    // 其他電源一律 false
+    bool     psu_not_ready;
+    // 反應慢的電源跟不上車子這次降的電流：正常停充，之後由 slow_retry 用新電流接續（2026-12-28）。
+    // 停止原因記成 STOP_REASON_BMS（車端要求造成的），接續不成時紀錄上就是這個
+    bool     slow_pause;
 
     // 來自 config_svc（每次 tick 更新）
     uint16_t    max_voltage_01v;
@@ -141,6 +150,7 @@ typedef struct {
     // 車端 0x5F0 不當緊急停止（iE125 每次結束都會送），見 tes_sm_tick
     uint32_t     session_end_ms;
     tes_state_t  prev_tick_state;
+    bool         permit_withdrawn;   // 這次 ENDING 是車端收回充電許可造成的（充到 100% 時改記成充電完成）
     bool         ending_relay_open;  // ENDING 中主繼電器已經斷了（電流降到 1 A 以下或等滿 0.5 s），不再閉合
 
     // 故障自動復歸逾時（enter_fault 設預設值，特定情況可覆寫）
@@ -161,6 +171,10 @@ typedef struct {
     // 量不到電流（電源沒有輸出）：車端要求 ≥ NO_CURRENT_REQ_01A、實測卻 < NO_CURRENT_LOW_A 開始的時間，
     // 0 = 沒有在累計。見 tes_sm.c check_no_current()
     uint32_t   no_current_since;
+    // 反應慢的電源：實測超過「車端請求與最大電流取小」+ OC_SLOW_MARGIN_01A 開始的時間，0 = 沒超過
+    uint32_t   oc_slow_since;
+    uint32_t oc_slow_min_ms;           // 上次又降 0.3 A 的時間
+    uint16_t oc_slow_min;              // 這段期間最低的電流 (0.1 A)
 } tes_sm_t;
 
 // ─── 公開 API ────────────────────────────────────────────────────────────────
