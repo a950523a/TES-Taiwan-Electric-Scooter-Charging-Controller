@@ -2279,7 +2279,7 @@ shows 離線 without affecting the others.
 
 ## Release & OTA
 
-**Release:** `git tag v3.x.x && git push origin v3.x.x` → GitHub Actions builds with ESP-IDF v5.5.5（與開發機同版，見 Build 一節）, creates Release with `tes_charger.bin` (OTA) and `tes_charger_flash.bin` (initial flash), deploys GitHub Pages. `docs/manifest.json` uses relative path `./tes_charger_flash.bin`; Pages source must be **GitHub Actions**.
+**Release:** `git tag v3.x.x && git push origin v3.x.x` → GitHub Actions builds with ESP-IDF v5.5.5（與開發機同版，見 Build 一節）, creates Release with `tes_charger.bin` (OTA) and `tes_charger_flash.bin` (initial flash). GitHub Pages is deployed by the push to `main` only, so push both together: `git push --atomic origin dev main v3.x.x` (otherwise the first-flash image carries the previous tag in its version). `docs/manifest.json` uses relative path `./tes_charger_flash.bin`; Pages source must be **GitHub Actions**.
 
 **OTA — one behaviour whatever started it (2026-10-27, the user's rule: "所有操作都要有一致性").**
 `ota_svc` runs both paths — online (`POST /ota`, a short-lived 16 KB `ota` task running `esp_https_ota`) and
