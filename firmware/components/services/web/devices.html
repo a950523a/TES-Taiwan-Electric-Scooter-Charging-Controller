@@ -3,43 +3,48 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#111">
+<meta name="theme-color" content="#F4F6F5" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#0C0F0E" media="(prefers-color-scheme:dark)">
 <title>TES 充電控制器</title>
 <script src="/i18n.js"></script>
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style>
+/* 配色同 index.html */
+:root{color-scheme:light dark;--tx:#11181C;--bg:#F4F6F5;--el:#FFFFFF;--sel:#E3E8E6;--t2:#5E6966;--bd:#D9DFDC;--ac:#0E7C66;--act:#FFFFFF;
+  --ok:#1E8E3E;--wn:#B26A00;--bad:#C62828;--c1:#1668C7;--c2:#B26A00;--c3:#1E8E3E}
+@media(prefers-color-scheme:dark){:root{--tx:#ECEFEE;--bg:#0C0F0E;--el:#171C1A;--sel:#232A27;--t2:#9AA6A2;--bd:#2A322F;--ac:#3FBF9F;--act:#06231C;
+  --ok:#5CC97A;--wn:#F0A93B;--bad:#F2706B;--c1:#5AA9FF;--c2:#FFB340;--c3:#5CC97A}}
 *{box-sizing:border-box}
-body{margin:0;background:#111;color:#ddd;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;
-  padding:16px 14px 40px;max-width:560px;margin:0 auto;-webkit-font-smoothing:antialiased}
-h1{font-size:1.15em;margin:2px 0 4px;font-weight:600}
-.sub{color:#555;font-size:.76em;margin-bottom:16px}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;
+  padding:16px 14px 40px;max-width:832px;margin:0 auto;-webkit-font-smoothing:antialiased}
+h1{font-size:22px;margin:2px 0 4px;font-weight:700}
+.sub{color:var(--t2);font-size:.76em;margin-bottom:16px}
 .bar{display:flex;align-items:center;gap:8px;margin-bottom:14px}
-.bar button{background:#1e1e1e;color:#9b9;border:1px solid #2e2e2e;border-radius:6px;
-  padding:5px 11px;font-size:.76em;cursor:pointer;font-family:inherit}
-.bar button:hover{background:#262626}
+.bar button{background:var(--sel);color:var(--tx);border:0;border-radius:10px;font-weight:600;
+  padding:9px 14px;font-size:.86em;cursor:pointer;font-family:inherit}
 .bar button:disabled{opacity:.5;cursor:default}
-.card{display:block;text-decoration:none;color:inherit;background:#181818;border:1px solid #242424;
-  border-radius:10px;padding:13px 14px;margin-bottom:10px;transition:border-color .15s,background .15s}
-.card:hover{background:#1d1d1d;border-color:#3a3a3a}
-.card.self{border-color:#2f4a2f}
+.card{display:block;text-decoration:none;color:inherit;background:var(--el);border:1px solid var(--bd);
+  border-radius:14px;padding:13px 14px;margin-bottom:10px;transition:border-color .15s,background .15s}
+.card:hover{border-color:var(--t2)}
+.card.self{border-color:var(--ac)}
 .row1{display:flex;align-items:center;gap:8px;margin-bottom:3px}
-.nm{font-size:1em;font-weight:600;color:#eee;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.badge{font-size:.62em;padding:1px 6px;border-radius:3px;background:#243524;color:#8c8;flex:0 0 auto}
-.host{color:#4a5a6a;font-size:.72em;font-family:ui-monospace,Consolas,monospace}
+.nm{font-size:1em;font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{font-size:.62em;padding:1px 6px;border-radius:3px;border:1px solid var(--ac);color:var(--ac);flex:0 0 auto}
+.host{color:var(--t2);font-size:.72em;font-family:ui-monospace,Consolas,monospace}
 .st{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:.8em}
-.dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;background:#444}
-.dot.idle{background:#4a7ab8}.dot.charging{background:#4dd97a;
+.dot{width:8px;height:8px;border-radius:50%;flex:0 0 auto;background:var(--t2)}
+.dot.idle{background:var(--c1)}.dot.charging{background:var(--ok);
   animation:pulse 1.6s ease-in-out infinite}
-.dot.fault,.dot.emergency{background:#f55}.dot.off{background:#3a3a3a}
+.dot.fault,.dot.emergency{background:var(--bad)}.dot.off{background:var(--bd)}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
-.stx{color:#999}
-.vals{margin-left:auto;color:#777;font-variant-numeric:tabular-nums;font-size:.94em}
-.vals b{color:#ccc;font-weight:600}
-.empty{color:#555;text-align:center;padding:26px 10px;font-size:.85em;line-height:1.7}
-.empty code{background:#1c1c1c;padding:1px 5px;border-radius:3px;color:#8a8}
-.err{color:#f55}
-.hint{color:#3a3a3a;font-size:.7em;margin-top:16px;line-height:1.6}
+.stx{color:var(--t2)}
+.vals{margin-left:auto;color:var(--t2);font-variant-numeric:tabular-nums;font-size:.94em}
+.vals b{color:var(--tx);font-weight:600}
+.empty{color:var(--t2);text-align:center;padding:26px 10px;font-size:.85em;line-height:1.7}
+.empty code{background:var(--sel);padding:1px 5px;border-radius:3px}
+.err{color:var(--bad)}
+.hint{color:var(--t2);font-size:.7em;margin-top:16px;line-height:1.6}
 </style>
 </head>
 <body>

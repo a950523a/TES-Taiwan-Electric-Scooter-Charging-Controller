@@ -6,251 +6,280 @@
 <title>TES Charger</title>
 <script src="/i18n.js"></script>
 <link rel="manifest" href="/manifest.json">
-<meta name="theme-color" content="#4a9eff">
+<meta name="theme-color" content="#F4F6F5" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#0C0F0E" media="(prefers-color-scheme:dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="TES充電">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="apple-touch-icon" href="/icon.svg">
 <style>
+/* 配色與排版跟手機 App 一致（App 的 src/constants/theme.ts、components/ui.tsx），跟著系統的深淺色。
+   三個網頁（index／hw／devices）的 :root 要一起改。 */
+:root{color-scheme:light dark;--tx:#11181C;--bg:#F4F6F5;--el:#FFFFFF;--sel:#E3E8E6;--t2:#5E6966;--bd:#D9DFDC;--ac:#0E7C66;--act:#FFFFFF;
+  --ok:#1E8E3E;--wn:#B26A00;--bad:#C62828;--c1:#1668C7;--c2:#B26A00;--c3:#1E8E3E}
+@media(prefers-color-scheme:dark){:root{--tx:#ECEFEE;--bg:#0C0F0E;--el:#171C1A;--sel:#232A27;--t2:#9AA6A2;--bd:#2A322F;--ac:#3FBF9F;--act:#06231C;
+  --ok:#5CC97A;--wn:#F0A93B;--bad:#F2706B;--c1:#5AA9FF;--c2:#FFB340;--c3:#5CC97A}}
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:system-ui,sans-serif;background:#0f0f0f;color:#ddd;padding:12px;max-width:500px;margin:0 auto}
-h1{font-size:1.1em;color:#5af;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center}
-.ts{font-size:.7em;color:#444}
-.card{background:#181818;border-radius:10px;padding:14px;margin-bottom:12px;border:1px solid #222}
-.badge{text-align:center;padding:10px;border-radius:7px;font-weight:bold;font-size:1.15em;margin-bottom:12px;letter-spacing:2px}
-.s-idle{background:#1e1e1e;color:#666}
-.s-connecting,.s-pre_charge{background:#071a2e;color:#4af}
-.s-charging{background:#071f07;color:#4d4}
-.s-ending,.s-finalizing{background:#201800;color:#db4}
-.s-fault,.s-emergency{background:#200707;color:#f55}
-/* ── 故障說明面板：講清楚發生什麼事、為什麼、該怎麼辦 ── */
-.falert{margin-top:11px;border-radius:8px;padding:11px 12px;
-  background:#1e0d0d;border:1px solid #4a2020;border-left:3px solid #d44}
-.falert.info{background:#1a1608;border-color:#4a4020;border-left-color:#ca3}
-.fa-t{display:flex;align-items:center;gap:7px;font-size:.95em;font-weight:600;color:#f77}
-.falert.info .fa-t{color:#dc6}
-.fa-why{color:#c9a5a5;font-size:.8em;line-height:1.65;margin-top:5px}
-.falert.info .fa-why{color:#c4bb96}
-.fa-do{color:#ddd;font-size:.8em;line-height:1.65;margin-top:7px;
-  background:#00000038;border-radius:5px;padding:6px 9px}
-.fa-do b{color:#fff}
-.fa-raw{color:#5a4444;font-size:.68em;margin-top:7px;
-  font-family:ui-monospace,Consolas,monospace}
-.row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid #222}
-.row:last-child{border-bottom:none}
-.lbl{color:#666;font-size:.88em}
-.val{font-weight:bold}
-.big{font-size:1.4em}
-.prog-wrap{margin:8px 0 4px}
-.prog-label{display:flex;justify-content:space-between;font-size:.8em;color:#666;margin-bottom:4px}
-progress{width:100%;height:16px;border-radius:8px;appearance:none;-webkit-appearance:none;background:#222;display:block}
-progress::-webkit-progress-bar{background:#222;border-radius:8px}
-progress::-webkit-progress-value{background:linear-gradient(90deg,#1a3a6a,#48f);border-radius:8px;transition:width .4s}
-.btns{display:flex;gap:8px}
-button{flex:1;padding:13px;border:none;border-radius:8px;font-size:1em;cursor:pointer;font-weight:bold;transition:opacity .15s}
-button:active{opacity:.65}
-.b-start{background:#1d5e2a;color:#fff}
-.b-stop{background:#5e1d1d;color:#fff}
-.b-save{background:#1d3a5e;color:#fff;margin-top:10px;width:100%;flex:none}
-
-/* ── 未儲存變更：浮動儲存列 + 欄位標記 ──
-   設定區塊很長，儲存鍵原本只在最底部，改一個值就得捲到底；
-   而且改完之後介面看不出有沒有未存的東西。兩個問題都由這條列解決。 */
+body{font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--tx);padding:16px;max-width:832px;margin:0 auto;font-size:15px;line-height:1.45}
+a{color:var(--ac)}
+/* 頂列：主頁是裝置名稱，子頁是頁名；‹ 主頁回裝置列表、子頁回主頁 */
+.top{display:flex;align-items:center;gap:8px;margin-bottom:16px;min-height:36px}
+.tt{flex:1;min-width:0}
+.tt .ts{display:block;line-height:1.3}
+.top h1{font-size:22px;line-height:1.3;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#back{text-decoration:none;color:var(--ac);font-size:30px;line-height:32px;padding:0 10px 4px 2px}
+.ts{font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums}
+.page[hidden]{display:none}
+.card{background:var(--el);border-radius:14px;padding:16px;margin-bottom:16px;border:1px solid var(--bd)}
+section-title{display:block;font-size:13px;font-weight:600;letter-spacing:.5px;color:var(--t2);margin:22px 0 8px}
+.page>section-title:first-child,#cfg-card>section-title:first-child{margin-top:0}
+.beta{font-size:11px;font-weight:600;color:var(--wn);border:1px solid var(--wn);border-radius:99px;padding:0 6px;margin-left:4px;letter-spacing:0;white-space:nowrap}
+.hr{border-top:1px solid var(--bd);margin-top:14px;padding-top:12px}
+.dim{color:var(--t2);font-size:12px;line-height:1.55}
+@media(max-width:480px){.top h1{font-size:19px}}
+/* 狀態標籤 */
+.badge{display:inline-flex;align-items:center;gap:6px;border:1px solid currentColor;border-radius:99px;padding:3px 10px;font-size:13px;font-weight:600;white-space:nowrap}
+.badge::before{content:'';width:8px;height:8px;border-radius:50%;background:currentColor}
+.s-idle{color:var(--t2)}
+.s-connecting,.s-pre_charge,.s-charging{color:var(--ok)}
+.s-ending,.s-finalizing{color:var(--wn)}
+.s-fault,.s-emergency{color:var(--bad)}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px 12px}
+.metrics .lbl{display:block;font-size:12px}
+.metrics .val{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.metrics .big{font-size:34px;font-weight:700;line-height:1.2}
+/* 太長時縮字，不要換行（電壓模式是「即時 / 停止電壓」兩個數字） */
+@media(max-width:480px){.metrics .big{font-size:clamp(20px,7.4vw,34px)}}
+/* 提示與故障說明 */
+.falert{border:1px solid var(--bad);border-radius:10px;padding:10px 12px;margin-bottom:16px}
+.falert.info{border-color:var(--wn)}
+.fa-t{display:flex;align-items:center;gap:7px;font-weight:700;color:var(--bad)}
+.falert.info .fa-t{color:var(--wn)}
+.fa-why{line-height:1.6;margin-top:5px}
+.fa-do{color:var(--t2);line-height:1.6;margin-top:6px}
+.fa-do b{color:var(--tx)}
+.fa-raw{color:var(--t2);font-size:12px;margin-top:6px;font-family:ui-monospace,Consolas,monospace}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--bd);font-size:14px}
+.row:last-of-type{border-bottom:none}
+.row>:last-child{text-align:right;font-weight:600}
+.lbl{color:var(--t2)}
+.val{font-weight:600}
+.prog-wrap{margin:12px 0 4px}
+.prog-label{display:flex;justify-content:space-between;color:var(--t2);margin-bottom:6px}
+.prog-label>:last-child{color:var(--tx)}
+progress{width:100%;height:8px;border:0;border-radius:4px;appearance:none;-webkit-appearance:none;background:var(--sel);display:block;overflow:hidden}
+progress::-webkit-progress-bar{background:var(--sel)}
+progress::-webkit-progress-value{background:var(--ac);border-radius:4px;transition:width .4s}
+progress::-moz-progress-bar{background:var(--ac)}
+/* 小海龜：自己畫的簡圖，不是海龜電能的正式 Logo（Logo 不放進這個公開 repo） */
+.swim{position:relative;padding:9px 0}
+#turtle{position:absolute;top:0;left:0;width:38px;height:26px;transform:translateX(-50%);transition:left .6s}
+#turtle svg,.brand svg{display:block;width:100%;fill:var(--ac);stroke:var(--el);stroke-width:1.2}
+#turtle .sh,.brand .sh{fill:none;stroke-width:1.4}
+#turtle.go svg{animation:bob 1.8s ease-in-out infinite}
+#turtle.go .fl{transform-origin:24px 15px;animation:paddle .9s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-2px) rotate(-3deg)}}
+@keyframes paddle{50%{transform:scaleX(.8)}}
+@media(prefers-reduced-motion:reduce){#turtle *,#turtle svg{animation:none!important}}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--tx);font-weight:700;margin:0 0 8px}
+.brand svg{width:56px}
+.brand small{display:block;color:var(--t2);font-size:12px;font-weight:500}
+.btns{display:flex;gap:8px;margin-bottom:16px}
+button,.b-scan{font-family:inherit;border:none;border-radius:10px;cursor:pointer;font-weight:700;transition:opacity .15s}
+button:active{opacity:.75}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,a:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.btns button{flex:1;min-height:48px;font-size:16px}
+.b-start{background:var(--ac);color:var(--act)}
+.b-stop{background:var(--bad);color:#fff}
+@media(prefers-color-scheme:dark){.b-stop{color:#2A0605}}
+.b-ota,.b-wifi-sw{width:100%;min-height:46px;margin-top:10px;font-size:15px;background:var(--ac);color:var(--act)}
+.b-ota.sec,.b-wifi-sw{background:var(--sel);color:var(--tx)}
+.b-scan{display:inline-block;padding:9px 14px;background:var(--sel);color:var(--tx);font-size:14px;white-space:nowrap}
+/* 更多：進入各頁的清單 */
+.list{padding:4px 16px}
+.list a{display:flex;align-items:center;gap:8px;padding:11px 0;text-decoration:none;color:var(--tx);border-bottom:1px solid var(--bd)}
+.list a:last-child{border-bottom:none}
+.list a::after{content:'›';color:var(--t2);font-size:20px;line-height:1}
+.list a>span{flex:1}
+.list small{display:block;color:var(--t2);font-size:12px}
+/* ── 未儲存變更：浮動儲存列 + 欄位標記 ── */
 #pair-ov{position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:60;display:none;
-  width:min(92vw,380px);background:#15191f;border:1px solid #3d5a80;border-radius:12px;
-  padding:14px 16px;box-shadow:0 8px 30px rgba(0,0,0,.6)}
-#pair-ov h3{margin:0 0 6px;font-size:.95em;color:#9cf}
-#pair-ov .code{font:700 2.3em ui-monospace,Consolas,monospace;letter-spacing:.12em;text-align:center;
-  color:#fff;margin:6px 0 4px}
-#pair-ov .msg{font-size:.82em;color:#aab;line-height:1.55}
+  width:min(92vw,380px);background:var(--el);border:1px solid var(--ac);border-radius:14px;
+  padding:14px 16px;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+#pair-ov h3{margin:0 0 6px;font-size:15px}
+#pair-ov .code{font:700 2.3em ui-monospace,Consolas,monospace;letter-spacing:.12em;text-align:center;margin:6px 0 4px}
+#pair-ov .msg{font-size:13px;color:var(--t2);line-height:1.55}
 #pair-ov .acts{display:flex;gap:8px;margin-top:10px}
-#pair-ov .acts button{flex:1;padding:9px;border-radius:7px;font-weight:bold;cursor:pointer;font-size:.85em}
-#pair-ov .yes{background:#1d3a26;border:1px solid #4dd97a;color:#bfe}
-#pair-ov .no{background:#2a1c1c;border:1px solid #844;color:#f99}
-#cfg-bar{position:fixed;left:0;right:0;bottom:0;z-index:50;display:none;
-  background:#16202c;border-top:1px solid #2c4460;
-  box-shadow:0 -4px 14px rgba(0,0,0,.45);
-  padding:9px 12px;padding-bottom:calc(9px + env(safe-area-inset-bottom));
-  align-items:center;gap:10px}
+#pair-ov .acts button{flex:1;padding:10px;font-size:14px}
+#pair-ov .yes{background:var(--ac);color:var(--act)}
+#pair-ov .no{background:var(--sel);color:var(--tx)}
+#cfg-bar{position:fixed;left:0;right:0;bottom:0;z-index:50;display:none;background:var(--el);border-top:1px solid var(--bd);
+  box-shadow:0 -4px 14px rgba(0,0,0,.18);padding:10px max(16px,calc((100vw - 800px)/2));
+  padding-bottom:calc(10px + env(safe-area-inset-bottom));align-items:center;gap:10px}
 #cfg-bar.on{display:flex}
-#cfg-bar .n{flex:1;font-size:.85em;color:#cfe0f5;min-width:0}
-#cfg-bar .n b{color:#ffd98a}
-#cfg-bar button{flex:none;padding:7px 14px;font-size:.85em}
-#cfg-bar .b-rv{background:#2a2a2a;color:#bbb}
-#cfg-bar .b-sv{background:#1d5e3a;color:#fff}
-body.has-cfg-bar{padding-bottom:64px}
+#cfg-bar .n{flex:1;font-size:14px;min-width:0}
+#cfg-bar .n b{color:var(--wn)}
+#cfg-bar button{flex:none;padding:10px 16px;font-size:14px}
+#cfg-bar .b-rv{background:var(--sel);color:var(--tx)}
+#cfg-bar .b-sv{background:var(--ac);color:var(--act)}
+body.has-cfg-bar{padding-bottom:84px}
 /* 被改過的欄位：左側加一條，捲動時一眼看得出哪幾項還沒存 */
-.cfg-chg{box-shadow:inset 3px 0 0 #d9a03f}
-.cfg-chg-grp{box-shadow:inset 3px 0 0 #d9a03f;border-radius:3px}
+.cfg-chg,.cfg-chg-grp{box-shadow:inset 3px 0 0 var(--wn)}
 /* 開關即時生效，正常情況不會處於「未儲存」狀態。這條只是保險 ——
-   萬一畫面與裝置真的不同步（例如儲存失敗後還原沒生效），還是要看得出來。
-   inset 線條會畫進圓角藥丸內部、跟圓鈕重疊，所以改用外框環。 */
-input[type=checkbox].cfg-chg{
-  box-shadow:none;outline:2px solid #d9a03f;outline-offset:2px;
-}
-.b-ota{background:#1d3a5e;color:#fff;padding:11px;border:none;border-radius:8px;font-size:.95em;cursor:pointer;font-weight:bold;width:100%;margin-top:10px;transition:opacity .15s}
-.b-ota:active{opacity:.65}
-.b-ota:disabled{opacity:.4;cursor:default}
+   萬一畫面與裝置真的不同步（例如儲存失敗後還原沒生效），還是要看得出來。 */
+input[type=checkbox].cfg-chg{box-shadow:none;outline:2px solid var(--wn);outline-offset:2px}
 .ota-prog-wrap{margin:10px 0 4px;display:none}
-.ota-prog-bar{width:100%;height:12px;border-radius:6px;appearance:none;-webkit-appearance:none;background:#222;display:block}
-.ota-prog-bar::-webkit-progress-bar{background:#222;border-radius:6px}
-.ota-prog-bar::-webkit-progress-value{background:linear-gradient(90deg,#1a3a6a,#48f);border-radius:6px;transition:width .4s}
-.ver{color:#444;font-size:.75em;margin-top:6px}
-.dot{width:8px;height:8px;border-radius:50%;display:inline-block;vertical-align:middle;margin-right:5px}
-input[type=text],input[type=number],input[type=password],input[type=time]{
-  width:100%;padding:9px 10px;margin-top:5px;
-  background:#222;border:1px solid #3a3a3a;color:#ddd;border-radius:6px;font-size:.95em}
-input:focus{outline:none;border-color:#48f}
-input[type=time]::-webkit-calendar-picker-indicator{filter:invert(.6)}
-label.lbl2{display:block;color:#666;font-size:.82em;margin-top:10px}
-.chk-row{display:flex;align-items:center;gap:8px;margin-top:12px;color:#aaa;font-size:.9em}
-/* 開關樣式。維持原生 <input type=checkbox>，只換外觀 ——
-   .checked / .disabled 等狀態仍由瀏覽器管理，既有 JS 一行都不用改。 */
-input[type=checkbox]{
-  appearance:none;-webkit-appearance:none;margin:0;flex:none;
-  position:relative;width:40px;height:22px;border-radius:11px;
-  background:#3a3a3a;border:1px solid #4a4a4a;cursor:pointer;
-  transition:background .18s,border-color .18s;
-}
-input[type=checkbox]::after{
-  content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;
-  border-radius:50%;background:#ddd;transition:transform .18s,background .18s;
-}
-input[type=checkbox]:checked{background:#2f7bea;border-color:#2f7bea}
-input[type=checkbox]:checked::after{transform:translateX(18px);background:#fff}
+.ver{color:var(--t2);font-size:13px;margin-top:4px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;vertical-align:middle;margin-right:6px}
+input[type=text],input[type=number],input[type=password],input[type=time],input[type=url]{
+  width:100%;min-height:46px;padding:8px 12px;margin-top:5px;font-family:inherit;
+  background:var(--bg);border:1px solid var(--bd);color:var(--tx);border-radius:10px;font-size:16px}
+input[type=file]{color:var(--t2);font-size:14px;width:100%;padding:6px 0}
+input::placeholder{color:var(--t2);opacity:.8}
+input:focus{outline:none;border-color:var(--ac)}
+label.lbl2,div.lbl2{display:block;font-size:14px;font-weight:600;margin-top:14px}
+.card>.lbl2:first-child,.card>div:first-child>.lbl2:first-child{margin-top:0}
+/* 開關：文字在左、開關在右 */
+.chk-row{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:center;gap:12px;margin-top:12px}
+.card>.chk-row:first-child{margin-top:0}
+input[type=checkbox]{appearance:none;-webkit-appearance:none;margin:0;flex:none;position:relative;width:46px;height:26px;border-radius:13px;
+  background:var(--sel);border:1px solid var(--bd);cursor:pointer;transition:background .18s}
+input[type=checkbox]::after{content:'';position:absolute;top:2px;left:2px;width:20px;height:20px;
+  border-radius:50%;background:var(--t2);transition:transform .18s,background .18s}
+input[type=checkbox]:checked{background:var(--ac);border-color:var(--ac)}
+input[type=checkbox]:checked::after{transform:translateX(20px);background:#fff}
 input[type=checkbox]:disabled{opacity:.4;cursor:not-allowed}
-input[type=checkbox]:focus-visible{outline:2px solid #6aa4ff;outline-offset:2px}
-#msg{font-size:.85em;margin-top:8px;min-height:1.1em}
-.ok{color:#4d4}.err{color:#f55}
-section-title{font-weight:bold;font-size:.95em;color:#aaa;display:block;margin-bottom:8px}
-.can-hdr{display:flex;align-items:center;gap:7px;margin:10px 0 5px;padding-top:8px;border-top:1px solid #222}
-.can-hdr:first-child{border-top:none;margin-top:0}
-.can-tag{font-size:.72em;font-weight:bold;padding:2px 5px;border-radius:3px;white-space:nowrap}
-.can-rx{background:#0d2a0d;color:#4d4}.can-tx{background:#0d1a2d;color:#4af}
-.can-id{font-family:monospace;font-size:.9em;color:#db4;font-weight:bold}
-.can-name{font-size:.82em;color:#666}
+input[type=checkbox]:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+/* 單選：分段選擇（App 的 Segmented）。底下仍是原生 radio */
+.seg{display:flex;flex-wrap:wrap;background:var(--sel);border-radius:10px;padding:3px;margin-top:6px}
+.seg label{flex:1 1 auto;display:flex;cursor:pointer;position:relative}
+.seg input{position:absolute;opacity:0}
+.seg label>span{flex:1;text-align:center;padding:9px 10px;border-radius:8px;color:var(--t2);font-weight:500;font-size:14px;white-space:nowrap}
+.seg input:checked+span{background:var(--el);color:var(--tx);font-weight:700}
+.seg input:focus-visible+span{outline:2px solid var(--ac)}
+@media(max-width:560px){.seg:has(label:nth-of-type(4)):not(:has(label:nth-of-type(5))){display:grid;grid-template-columns:1fr 1fr}}
+.inl{display:flex;align-items:center;gap:8px;font-size:14px;flex:1 1 100%}
+.inl span:first-child{flex:1}
+.warnbox{font-size:13px;color:var(--bad);margin:8px 0;padding:8px 10px;border-radius:10px;border:1px solid var(--bad);line-height:1.55}
+.inbox{background:var(--bg);border:1px solid var(--bd);border-radius:10px;padding:8px 12px;margin-bottom:8px}
+#msg{margin:8px 0}#msg:empty{display:none}
+.ok{color:var(--ok)}.err{color:var(--bad)}
+.can-hdr{display:flex;align-items:center;gap:7px;margin:14px 0 4px;padding-top:12px;border-top:1px solid var(--bd)}
+#can-body>.can-hdr:first-of-type{border-top:none;margin-top:0}
+.can-tag{font-size:12px;font-weight:700;padding:1px 6px;border-radius:6px;white-space:nowrap;background:var(--sel)}
+.can-rx{color:var(--ok)}.can-tx{color:var(--c1)}
+.can-id{font-family:ui-monospace,Consolas,monospace;font-weight:700}
+.can-name{font-size:14px;color:var(--t2)}
 /* 每個 frame 的收發活性：有沒有在通訊比欄位值本身更早需要判斷 */
-.can-live{margin-left:auto;font-size:.7em;color:#555;font-variant-numeric:tabular-nums}
-.can-live.on{color:#4d4}.can-live.stale{color:#db4}.can-live.off{color:#a33}
+.can-live{margin-left:auto;font-size:12px;color:var(--t2);font-variant-numeric:tabular-nums}
+.can-live.on{color:var(--ok)}.can-live.stale{color:var(--wn)}.can-live.off{color:var(--bad)}
 .wifi-row{display:flex;gap:8px;align-items:flex-end}
-.wifi-row input{flex:1;margin-top:5px}
-.b-scan{flex:none;padding:9px 12px;background:#2a2a2a;color:#aaa;border:1px solid #3a3a3a;border-radius:6px;cursor:pointer;font-size:.85em;white-space:nowrap;font-weight:bold;transition:opacity .15s}
-.b-scan:active{opacity:.65}
-.b-scan:disabled{opacity:.4;cursor:default}
-.wn-list{margin-bottom:6px}
-.wn-row{display:flex;align-items:center;gap:8px;padding:7px 8px;background:#1a1a1a;border:1px solid #2a2a2a;border-radius:6px;margin-bottom:4px;font-size:.85em}
+.wifi-row input{flex:1;min-width:0}
+.wifi-row .b-scan{min-height:46px}
+.wn-list{margin:6px 0}
+.wn-row{display:flex;align-items:center;gap:8px;padding:9px 12px;background:var(--bg);border:1px solid var(--bd);border-radius:10px;margin-bottom:6px;font-size:14px}
 .wn-row .wn-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wn-row .wn-on{color:#4d4;font-size:.85em}
-.wn-row button{background:none;border:none;color:#f66;cursor:pointer;font-size:.9em;padding:2px 4px}
-.wn-ap{font-size:.75em;color:#888;margin:8px 0 4px;padding:6px 8px;background:#161616;border-radius:4px;line-height:1.6}
-.scan-list{background:#222;border:1px solid #3a3a3a;border-radius:6px;margin-top:4px;max-height:200px;overflow-y:auto;display:none}
-.scan-item{padding:9px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #2a2a2a;font-size:.9em}
+.wn-row .wn-on{color:var(--ok)}
+.wn-row button{background:none;color:var(--bad);font-size:14px;padding:4px 6px}
+.wn-ap{font-size:12px;color:var(--t2);margin:12px 0 0;line-height:1.6}
+.scan-list{background:var(--bg);border:1px solid var(--bd);border-radius:10px;margin-top:6px;max-height:200px;overflow-y:auto;display:none}
+.scan-item{padding:10px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--bd);font-size:14px}
 .scan-item:last-child{border-bottom:none}
-.scan-item:hover{background:#2a2a2a}
-.scan-rssi{font-size:.75em;color:#666;white-space:nowrap;margin-left:8px}
-.b-wifi-sw{width:100%;margin-top:10px;padding:9px;background:#1a2a3a;color:#4a9eff;border:1px solid #2a4a6a;border-radius:6px;cursor:pointer;font-size:.85em;font-weight:bold;transition:opacity .15s}
-.b-wifi-sw:active{opacity:.65}
-.hist-table{width:100%;border-collapse:collapse;font-size:.82em;margin-top:6px}
-.hist-table th{color:#555;font-weight:normal;text-align:left;padding:4px 6px;border-bottom:1px solid #2a2a2a}
-.hist-table td{padding:5px 6px;border-bottom:1px solid #1e1e1e;vertical-align:middle}
+.scan-item:hover{background:var(--sel)}
+.scan-rssi{font-size:12px;color:var(--t2);white-space:nowrap;margin-left:8px}
+#hist-body,#batt-box{overflow-x:auto}
+.hist-table{width:100%;border-collapse:collapse;font-size:13px}
+.hist-table th{color:var(--t2);font-weight:500;text-align:left;padding:4px 6px;border-bottom:1px solid var(--bd);white-space:nowrap}
+.hist-table td{padding:8px 6px;border-bottom:1px solid var(--bd);vertical-align:middle}
 .hist-table tr:last-child td{border-bottom:none}
-.en-head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:4px 0 2px;font-size:.82em;color:#999}
-.en-head b{color:#ddd;font-size:1.15em}
-.en-note{color:#555;font-size:.7em;line-height:1.5;margin:2px 0 8px}
+.en-head{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:0 0 4px;font-size:13px;color:var(--t2)}
+.en-head b{color:var(--tx);font-size:18px}
+.en-note{color:var(--t2);font-size:12px;line-height:1.55;margin:6px 0 10px}
 .en-chart svg{display:block;width:100%;height:auto}
-.hist-reason-0{color:#4d4}.hist-reason-1{color:#aaa}.hist-reason-2{color:#f55}.hist-reason-3{color:#f80}.hist-reason-4{color:#db4}.hist-reason-5{color:#77f}
+.hist-reason-0{color:var(--ok)}.hist-reason-1{color:var(--t2)}.hist-reason-2,.hist-reason-3{color:var(--bad)}.hist-reason-4{color:var(--wn)}.hist-reason-5{color:var(--c1)}
 /* ── 每則充電紀錄底下的曲線 + 詳細 Log ── */
 .hist-table tr.hrow{cursor:pointer}
-.hist-table tr.hrow:hover td{background:#1c1c1c}
-.hist-table tr.hrow.open td{background:#1f1f1f}
-.hist-table td.cr{width:14px;color:#666;padding-right:0}
-.hist-table .nocr{color:#333;cursor:help}
+.hist-table tr.hrow:hover td,.hist-table tr.hrow.open td{background:var(--sel)}
+.hist-table td.cr{width:14px;color:var(--t2);padding-right:0}
+.hist-table .nocr{color:var(--bd);cursor:help}
 .cr i{display:inline-block;font-style:normal;transition:transform .15s}
 tr.hrow.open .cr i{transform:rotate(90deg)}
-.hist-table tr.hdet>td{padding:0;border-bottom:1px solid #1e1e1e;background:#131313}
-.hdet-in{padding:10px 8px 12px}
-.trow-only td{color:#7a7a7a}
-.hist-table tr.hpause td{color:#999;font-size:.85em;line-height:1.6;white-space:normal;text-align:left;padding-top:2px}
+.hist-table tr.hdet>td{padding:0}
+.hdet-in{padding:12px 4px 14px}
+.trow-only td{color:var(--t2)}
+.hist-table tr.hpause td{color:var(--t2);line-height:1.6;white-space:normal;text-align:left;padding-top:2px}
 .tr-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 7px}
-.tr-head .t{color:#999;font-size:.8em}
-.tr-head input{background:#111;color:#ccc;border:1px solid #2e2e2e;border-radius:5px;
-  padding:3px 6px;font-size:.75em;font-family:inherit;flex:1;min-width:80px}
-.tr-btn{background:#1e1e1e;color:#9b9;border:1px solid #2e2e2e;border-radius:5px;
-  padding:3px 9px;font-size:.72em;cursor:pointer}
-.tr-btn:hover{background:#262626}
+.tr-head .t{color:var(--t2)}
+.tr-head input[type=text]{min-height:34px;padding:4px 8px;margin:0;font-size:13px;flex:1;min-width:80px}
+.tr-btn{background:var(--sel);color:var(--tx);border-radius:8px;padding:6px 11px;font-size:13px}
 .tr-chart svg{width:100%;height:auto;display:block;touch-action:none}
-.tr-rd{font-size:.72em;color:#888;min-height:1.2em;margin:3px 0 9px;font-variant-numeric:tabular-nums}
-.tr-rd b{color:#ddd;font-weight:600}
-.tr-empty{color:#444;text-align:center;padding:14px;font-size:.8em}
-.tr-log{max-height:260px;overflow-y:auto;background:#0d0d0d;border:1px solid #1e1e1e;
-  border-radius:6px;padding:7px 9px;font-size:.72em;line-height:1.55;
+.tr-rd{font-size:12px;color:var(--t2);min-height:1.2em;margin:3px 0 9px;font-variant-numeric:tabular-nums}
+.tr-rd b{color:var(--tx);font-weight:600}
+.tr-empty{color:var(--t2);text-align:center;padding:14px}
+.tr-log{max-height:260px;overflow-y:auto;background:var(--bg);border:1px solid var(--bd);
+  border-radius:10px;padding:8px 10px;font-size:12px;line-height:1.55;
   font-family:ui-monospace,"Cascadia Mono",Consolas,monospace}
 .tr-log .ln{display:flex;gap:9px;white-space:pre-wrap;word-break:break-word}
-.tr-log .ts{color:#4a6d8c;flex:0 0 auto;font-variant-numeric:tabular-nums}
-.tr-log .tx{color:#b8b8b8}
-.tr-log .tx.st{color:#6cf}.tr-log .tx.fa{color:#f66}.tr-log .tx.hw{color:#dd7}
-.tr-log .tx.bms{color:#8d8}.tr-log .tx.psu{color:#c9f}
-.b-refresh{padding:6px 12px;background:#1e2e1e;color:#4a9eff;border:1px solid #2a3a2a;border-radius:6px;cursor:pointer;font-size:.8em;font-weight:bold;float:right;transition:opacity .15s}
-.b-refresh:active{opacity:.65}
+.tr-log .ts{flex:0 0 auto}
+.tr-log .tx.st{color:var(--c1)}.tr-log .tx.fa{color:var(--bad)}.tr-log .tx.hw{color:var(--wn)}
+.tr-log .tx.bms{color:var(--ok)}.tr-log .tx.psu{color:var(--ac)}
+.b-refresh{padding:7px 12px;background:var(--sel);color:var(--tx);font-size:13px}
 </style>
 </head>
 <body>
 
-<h1><a href="/?list" style="text-decoration:none;color:#666;font-size:.8em;margin-right:2px" title="裝置列表">‹</a>
-⚡ <span id="devname">TES Charger</span> <span style="display:flex;gap:8px;align-items:center"><span class="ts" id="ts">--:--:--</span><span id="lang-sw"></span></span></h1>
+<div class="top">
+  <a id="back" href="/?list" title="裝置列表">‹</a>
+  <div class="tt"><h1><span id="devname">TES Charger</span><span id="ptitle" hidden></span></h1>
+  <span class="ts" id="ts">--:--:--</span></div>
+  <span class="badge s-idle" id="badge">待機</span>
+  <span id="lang-sw"></span>
+</div>
 
-<!-- 狀態卡 -->
+<!-- 主頁：狀態、開始／停止、連線、更多（跟手機 App 的裝置頁同一個排法） -->
+<div class="page" data-p="home">
 <div class="card">
-  <div class="badge s-idle" id="badge">STANDBY</div>
-  <div id="resume-note" style="display:none;color:#fb6;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
-  <div id="ac-odd" style="display:none;color:#f96;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
-  <div id="volt-over" style="display:none;color:#f96;font-size:.85em;line-height:1.6;margin:-4px 0 10px"></div>
-  <div class="row">
-    <span class="lbl">輸出電壓</span>
-    <span class="val big" id="v">-- V</span>
-  </div>
-  <div class="row">
-    <span class="lbl">輸出電流</span>
-    <span class="val big" id="a">-- A</span>
-  </div>
-  <div class="row">
-    <span class="lbl">即時功率</span>
-    <span class="val" id="pw">--</span>
-  </div>
-  <div class="row">
-    <span class="lbl">累積電量</span>
-    <span class="val" id="ewh">--</span>
+  <div class="metrics">
+    <div><span class="lbl">輸出電壓</span><span class="val big" id="v">--</span></div>
+    <div><span class="lbl">輸出電流</span><span class="val big" id="a">--</span></div>
+    <div><span class="lbl">即時功率</span><span class="val" id="pw">--</span></div>
+    <div><span class="lbl">累積電量</span><span class="val" id="ewh">--</span></div>
   </div>
   <div class="prog-wrap">
     <div class="prog-label">
       <span>SOC</span><span id="soc-txt">-- / --%</span>
     </div>
-    <progress id="pb" value="0" max="100"></progress>
+    <!-- 海龜游在進度的前端；充電中才會划水 -->
+    <div class="swim"><progress id="pb" value="0" max="100"></progress><span id="turtle"><svg viewBox="0 0 44 30" aria-hidden="true"><g class="fl"><path d="M27 7C30 1 36 0 38 2 36 6 32 9 29 11Z"/><path d="M27 23C30 29 36 30 38 28 36 24 32 21 29 19Z"/></g><path d="M12 8C9 4 6 3 4 4 5 8 8 10 11 11ZM12 22C9 26 6 27 4 26 5 22 8 20 11 19Z"/><circle cx="38" cy="15" r="4.5"/><ellipse cx="21" cy="15" rx="13" ry="10"/><path class="sh" d="M17 10h8l4 5-4 5h-8l-4-5ZM17 10l-3-3M25 10l3-3M17 20l-3 3M25 20l3 3M29 15h4M13 15H9"/></svg></span></div>
   </div>
   <div class="row" id="tr" style="display:none">
     <span class="lbl">剩餘時間</span>
     <span class="val" id="rem">--</span>
   </div>
-  <div class="falert" id="fr" style="display:none">
+</div>
+<div class="falert info" id="resume-note" style="display:none"></div>
+<div class="falert info" id="ac-odd" style="display:none"></div>
+<div class="falert info" id="hw-warn" style="display:none"></div>
+<div class="falert info" id="volt-over" style="display:none"></div>
+<div class="falert" id="fr" style="display:none">
     <div class="fa-t"><span id="fa-ic">⚠</span><span id="fa-title">--</span></div>
     <div class="fa-why" id="fa-why"></div>
     <div class="fa-do"  id="fa-do"></div>
     <div class="fa-raw" id="fa-raw"></div>
   </div>
-</div>
 
-<!-- 控制按鈕 -->
-<div class="card btns">
+<div class="btns">
   <button class="b-start" onclick="act('/start')">▶&nbsp;開始充電</button>
   <button class="b-stop"  onclick="act('/stop')">◼&nbsp;停止充電</button>
 </div>
-<div id="act-msg" style="display:none;margin:-4px 2px 12px;color:#f66;font-size:.88em"></div>
+<div id="act-msg" class="err" style="display:none;margin:-6px 2px 14px"></div>
 
-<!-- 網路狀態 -->
+<section-title>連線</section-title>
 <div class="card">
   <div class="row">
     <span class="lbl">WiFi 狀態</span>
-    <span id="ws"><span class="dot" style="background:#555"></span>未連線</span>
+    <span id="ws"><span class="dot" style="background:var(--t2)"></span>未連線</span>
   </div>
   <div class="row">
     <span class="lbl">IP 位址</span>
@@ -258,11 +287,11 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   </div>
   <div class="row">
     <span class="lbl">主機名稱</span>
-    <span style="font-family:monospace;color:#555">tes-charger.local</span>
+    <span style="font-family:monospace;color:var(--t2)">tes-charger.local</span>
   </div>
   <div class="row">
     <span class="lbl">PSU 電源</span>
-    <span id="psu-status"><span class="dot" style="background:#555"></span>讀取中</span>
+    <span id="psu-status"><span class="dot" style="background:var(--t2)"></span>讀取中</span>
   </div>
   <div class="row" id="psu-pwr-row" style="display:none">
     <span class="lbl">AC 輸入／可用功率</span>
@@ -271,63 +300,40 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   <button class="b-wifi-sw" onclick="openPhoneWifi()">📶 切換手機 WiFi</button>
 </div>
 
-<!-- OTA 韌體更新 -->
-<div class="card">
-  <section-title>🔄 韌體更新</section-title>
-  <div id="ota-msg"></div>
-  <div class="ota-prog-wrap" id="ota-pw">
-    <div class="prog-label">
-      <span>進度</span><span id="ota-pct">0%</span>
-    </div>
-    <progress class="ota-prog-bar" id="ota-pb" value="0" max="100"></progress>
-  </div>
-  <button class="b-ota" id="ota-btn" onclick="startOta()">⬆ 更新至最新韌體</button>
-  <div id="rb-wrap" style="display:none;margin-top:8px">
-    <div id="rb-msg"></div>
-    <button class="b-ota" id="rb-btn" onclick="rollbackFw()" style="background:#333">↩ 回到上一版（<span id="rb-ver"></span>）</button>
-  </div>
-  <div style="margin-top:12px;border-top:1px solid #333;padding-top:10px">
-    <label class="lbl2">手動上傳韌體 (.bin)</label>
-    <input type="file" id="ota-file" accept=".bin" style="color:#ccc;font-size:.85em;width:100%;padding:4px 0;box-sizing:border-box">
-    <button class="b-ota" id="ota-up-btn" onclick="uploadFirmware()" style="margin-top:6px">📤&nbsp;上傳韌體</button>
-  </div>
-  <div style="margin-top:12px;border-top:1px solid #333;padding-top:10px">
-    <div id="reboot-msg"></div>
-    <button class="b-ota" id="reboot-btn" onclick="rebootDevice()" style="background:#333">🔁 重新啟動控制器</button>
-  </div>
-  <div class="ver" id="fw-ver"></div>
-  <div class="ver" style="margin-top:2px"><a href="/hw" style="color:#6a8">🔧 硬體狀態（腳位、ADC、PSU、CAN、系統）→</a></div>
-  <div class="ver" style="margin-top:2px">作者：Chris Huang　授權：CC BY-NC-SA 4.0</div>
+<section-title>更多</section-title>
+<div class="card list">
+  <a href="#config"><span>⚙ 設定<small>充電、WiFi、通知、MQTT、定時、PSU、自動充電</small></span></a>
+  <a href="#history"><span>📋 充電紀錄<small>摘要、充電曲線、詳細 Log</small></span></a>
+  <a href="#display"><span>🖥 螢幕<small>OLED 語言、充電動畫、螢幕保護</small></span></a>
+  <a href="#can"><span>🔌 CAN 診斷<small>匯流排與 0x500–0x5F8 解碼值</small></span></a>
+  <a href="#system"><span>🔄 韌體與重新啟動<small>線上更新、上傳 .bin、重新啟動</small></span></a>
+  <a href="/hw"><span>🔧 硬體狀態<small>電路板、腳位、ADC、PSU、系統、工作台測試</small></span></a>
+  <a href="#mqtt"><span>📡 遠端監控<small>網頁版監控連結</small></span></a>
+  <a href="#about"><span>🐢 關於<small>軟體版本、硬體、作者、授權、維修申請</small></span></a>
+</div>
 </div>
 
-<!-- 周邊裝置（2026-10-28）：/status 的 nodes。之後的節點更新（上傳 .bin 由控制器轉傳）也放這裡 -->
-<div class="card">
-  <section-title>🔌 周邊裝置</section-title>
-  <div id="nodes-box" style="font-size:.9em;line-height:1.7;color:#ccc">沒有連線的周邊裝置</div>
-  <!-- 上傳節點的 .bin，控制器收下後轉傳（2026-10-28）。放在 nodes-box 外面：那塊每秒重畫，選好的檔案會不見 -->
-  <div id="node-up" style="display:none;margin-top:10px;border-top:1px solid #333;padding-top:10px">
-    <label class="lbl2">上傳電源節點韌體 (.bin)，由控制器轉傳</label>
-    <input type="file" id="node-file" accept=".bin" style="color:#ccc;font-size:.85em;width:100%;padding:4px 0;box-sizing:border-box">
-    <button class="b-ota" id="node-up-btn" onclick="uploadNode()" style="margin-top:6px">📤&nbsp;上傳並更新電源節點</button>
-    <div class="ota-prog-wrap" id="node-pw">
-      <div class="prog-label"><span id="node-step">進度</span><span id="node-pct">0%</span></div>
-      <progress class="ota-prog-bar" id="node-pb" value="0" max="100"></progress>
-    </div>
-    <div id="node-msg"></div>
-  </div>
-  <div id="node-old" style="display:none;margin-top:8px;font-size:.85em;color:#999">這個節點的韌體還不能從控制器更新：先用 USB 更新一次，之後就能從這裡更新</div>
-</div>
-
-<!-- 設定 -->
-<div class="card" id="cfg-card">
-  <section-title>⚙ 設定</section-title>
+<!-- 設定。儲存入口只有底部的浮動列 -->
+<div class="page" data-p="config" hidden>
+<div id="cfg-card">
+  <section-title>裝置</section-title>
+  <div class="card">
   <label class="lbl2">裝置名稱</label>
   <input type="text" id="cdn" maxlength="24" placeholder="例如：車庫充電樁">
-  <div style="color:#4a4a4a;font-size:.72em;margin:4px 0 10px">
+  <div style="color:var(--t2);font-size:12px;margin:4px 0 10px">
     同一個 WiFi 下有多台時用來分辨。網址
-    <span id="cd-host" style="color:#6a8">tes-xxxxxx.local</span>
+    <span id="cd-host" style="color:var(--ac)">tes-xxxxxx.local</span>
     由 MAC 產生、改名也不會變。
   </div>
+  <div class="chk-row">
+    <input type="checkbox" id="cb">
+    <span>LuxBeacon SOC 燈號</span>
+  </div>
+
+  </div>
+
+  <section-title>充電</section-title>
+  <div class="card">
   <div class="chk-row">
     <input type="checkbox" id="cav" onchange="updateAutoVoltUI()">
     <span>自動設定電壓上限（依開機 ADC 量測）</span>
@@ -336,23 +342,23 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   <input type="number" id="cv" step="0.1" min="40" max="120">
   <label class="lbl2">最大電流 (A)</label>
   <input type="number" id="ca" step="0.1" min="1" max="100" oninput="checkAutoStart()">
-  <div id="ca-hint" style="display:none;font-size:.75em;color:#888;margin-top:4px;line-height:1.5"></div>
+  <div id="ca-hint" style="display:none;font-size:12px;color:var(--t2);margin-top:4px;line-height:1.5"></div>
   <label class="lbl2">充電停止條件</label>
-  <div class="chk-row" id="stop-mode-row" style="gap:16px;flex-wrap:wrap">
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="stop_mode" id="sm0" value="0" onchange="updateStopModeUI()" style="accent-color:#48f">
+  <div class="seg" id="stop-mode-row">
+    <label>
+      <input type="radio" name="stop_mode" id="sm0" value="0" onchange="updateStopModeUI()">
       <span>依 SOC 停止</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="stop_mode" id="sm1" value="1" onchange="updateStopModeUI()" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="stop_mode" id="sm1" value="1" onchange="updateStopModeUI()">
       <span>依電壓停止</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="stop_mode" id="sm2" value="2" onchange="updateStopModeUI()" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="stop_mode" id="sm2" value="2" onchange="updateStopModeUI()">
       <span>依時間停止</span>
     </label>
-    <label id="sm3-lbl" style="display:none;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="stop_mode" id="sm3" value="3" onchange="updateStopModeUI()" style="accent-color:#48f">
+    <label id="sm3-lbl" style="display:none">
+      <input type="radio" name="stop_mode" id="sm3" value="3" onchange="updateStopModeUI()">
       <span>依充入電量停止</span>
     </label>
   </div>
@@ -371,24 +377,30 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   <div id="energy-row" style="display:none">
     <label class="lbl2">充入電量目標（kWh，0.1–20）</label>
     <input type="number" id="cse" step="0.1" min="0.1" max="20">
-    <div id="cse-est" style="display:none;color:#c90;font-size:.75em;margin-top:4px;line-height:1.5">
+    <div id="cse-est" style="display:none;color:var(--wn);font-size:12px;margin-top:4px;line-height:1.5">
       目前沒有接可程式電源，充入電量是用「最大電流」設定值估算的。電池快滿時 BMS 會降電流、估算值偏高，可能比目標<b>提早停止</b>（不會多充）。
     </div>
   </div>
-  <div id="cost-rows" style="display:none">
-    <label class="lbl2">月充電量換算：電源效率（%，50–100）</label>
+  </div>
+
+  <div id="cost-rows" style="display:none"><section-title>月充電量換算</section-title>
+  <div class="card">
+    <label class="lbl2">電源效率（%，50–100）</label>
     <input type="number" id="ceff" step="1" min="50" max="100">
     <label class="lbl2">每度電價（元，0 = 不換算電費）</label>
     <input type="number" id="cprice" step="0.01" min="0" max="20">
-  </div>
-  <div class="chk-row" style="margin-top:12px">
+  </div></div>
+
+  <section-title>WiFi</section-title>
+  <div class="card">
+  <div class="chk-row">
     <input type="checkbox" id="csta" onchange="updateStaUI()">
     <span>連線至 WiFi 路由器</span>
   </div>
-  <div id="sta-off-warn" style="display:none;font-size:.75em;color:#f88;margin:4px 0 8px;padding:6px 8px;background:#3a1010;border-radius:4px;border:1px solid #a33">
+  <div id="sta-off-warn" class="warnbox" style="display:none">
     ⚠️ 目前設定為<b>不連線至路由器</b>。下次重新開機後將固定開啟熱點
     <b id="sta-ap-name">TES-Charger-xxxxxx</b>，這個網址會失效 —— 需要把手機 WiFi
-    改連上述熱點，再開啟 <span style="color:#6a8">192.168.4.1</span> 才回得來。<br>
+    改連上述熱點，再開啟 <span style="color:var(--ac)">192.168.4.1</span> 才回得來。<br>
     目前的連線不受影響。記住的 WiFi 都會保留，開關打開即可連回。
   </div>
   <label class="lbl2">記住的 WiFi（最多 5 組，會連訊號最強的那組）</label>
@@ -400,32 +412,30 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   <div class="scan-list" id="scan-list"></div>
   <input type="password" id="wn-pass" placeholder="WiFi 密碼（開放網路留空）" style="margin-top:6px">
   <button class="b-scan" id="wn-add" onclick="addWifi()" style="width:100%;margin-top:6px">＋ 加入這組 WiFi</button>
-  <div id="wn-msg" style="font-size:.78em;margin-top:6px;line-height:1.5"></div>
+  <div id="wn-msg" style="font-size:12px;margin-top:6px;line-height:1.5"></div>
   <div class="wn-ap">
     連不上記住的 WiFi 時（開機 30 秒、斷線 60 秒後）會自動開熱點
     <b id="wn-ap-ssid">TES-Charger-xxxxxx</b>，密碼 <b id="wn-ap-pass" style="font-family:monospace">--</b>
-    （OLED 設定選單的「熱點密碼」也看得到）。手機連上後開 <span style="color:#6a8">192.168.4.1</span>。
+    （OLED 設定選單的「熱點密碼」也看得到）。手機連上後開 <span style="color:var(--ac)">192.168.4.1</span>。
     出門充電時先把當地的 WiFi 加進來，之後去那裡就會自動連上，推播與遠端監控照常。
     <div class="wifi-row" style="margin-top:8px">
       <input type="text" id="wn-ap-new" autocomplete="off" placeholder="新的熱點密碼（8–63 字）">
       <button class="b-scan" onclick="setApPass()">修改熱點密碼</button>
     </div>
   </div>
-  <div class="chk-row">
-    <input type="checkbox" id="cb">
-    <span>LuxBeacon SOC 燈號</span>
   </div>
-  <div style="border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
-    <label class="lbl2" style="margin-bottom:8px;display:block">🔔 推播通知 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
-    <div class="chk-row" id="notify-mode-row" style="gap:14px;flex-wrap:wrap;margin-bottom:10px">
-      <label style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="radio" name="nmode" id="nm-ntfy" value="ntfy" onchange="updateNotifyUI()" style="accent-color:#48f"><span>ntfy.sh（推薦）</span></label>
-      <label style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="radio" name="nmode" id="nm-custom" value="custom" onchange="updateNotifyUI()" style="accent-color:#48f"><span>自定義 Webhook</span></label>
-      <label style="display:flex;align-items:center;gap:5px;cursor:pointer"><input type="radio" name="nmode" id="nm-off" value="off" onchange="updateNotifyUI()" style="accent-color:#48f"><span>停用</span></label>
+
+  <section-title>推播通知<span class="beta">Beta</span></section-title>
+  <div class="card">
+    <div class="seg" id="notify-mode-row">
+      <label><input type="radio" name="nmode" id="nm-ntfy" value="ntfy" onchange="updateNotifyUI()"><span>ntfy.sh（推薦）</span></label>
+      <label><input type="radio" name="nmode" id="nm-custom" value="custom" onchange="updateNotifyUI()"><span>自定義 Webhook</span></label>
+      <label><input type="radio" name="nmode" id="nm-off" value="off" onchange="updateNotifyUI()"><span>停用</span></label>
     </div>
     <div id="ntfy-panel">
-      <div style="background:#111;border:1px solid #2a3a2a;border-radius:6px;padding:8px 10px;margin-bottom:6px">
-        <div style="font-size:.75em;color:#555;margin-bottom:3px">推播頻道網址</div>
-        <code id="ntfy-url" style="font-size:.83em;color:#4a9eff;word-break:break-all;display:block;min-height:1.2em"></code>
+      <div class="inbox">
+        <div style="font-size:12px;color:var(--t2);margin-bottom:3px">推播頻道網址</div>
+        <code id="ntfy-url" style="font-size:14px;color:var(--ac);word-break:break-all;display:block;min-height:1.2em"></code>
       </div>
       <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
         <button class="b-scan" onclick="copyNtfyUrl()">📋 複製</button>
@@ -433,8 +443,8 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
         <a id="ntfy-sub-link" class="b-scan" style="text-decoration:none;text-align:center" href="#">📲 訂閱</a>
         <button class="b-scan" id="test-btn" onclick="testNotify()">📨 測試</button>
       </div>
-      <div style="font-size:.78em;color:#555;line-height:1.7">
-        ① 下載 ntfy app：<a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" style="color:#4a9eff">Android</a> ／ <a href="https://apps.apple.com/app/ntfy/id1625396347" style="color:#4a9eff">iOS</a><br>
+      <div style="font-size:12px;color:var(--t2);line-height:1.7">
+        ① 下載 ntfy app：<a href="https://play.google.com/store/apps/details?id=io.heckel.ntfy" style="color:var(--ac)">Android</a> ／ <a href="https://apps.apple.com/app/ntfy/id1625396347" style="color:var(--ac)">iOS</a><br>
         ② 點「訂閱」自動帶入頻道，或在 app 手動輸入上方網址
       </div>
     </div>
@@ -442,8 +452,8 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       <input type="url" id="cn" autocomplete="off" placeholder="https://ntfy.sh/your-topic 或任意 Webhook URL">
     </div>
   </div>
-  <div style="border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
-    <label class="lbl2" style="margin-bottom:8px;display:block">📡 MQTT 遠端監控 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
+  <section-title>MQTT 遠端監控<span class="beta">Beta</span></section-title>
+  <div class="card">
     <label class="lbl2">Broker URL（空白 = 停用）</label>
     <input type="url" id="mqtt-url" autocomplete="off" placeholder="mqtts://帳號:密碼@xxxx.emqxsl.com:8883">
     <label class="lbl2">Topic Prefix</label>
@@ -452,15 +462,15 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       <input type="checkbox" id="mqtt-cmd">
       <span>允許透過 MQTT 遠端啟停充電</span>
     </div>
-    <div id="mqtt-cmd-warn" style="display:none;font-size:.75em;color:#f88;margin:6px 0 0;padding:6px 8px;background:#3a1010;border-radius:4px;border:1px solid #a33">
+    <div id="mqtt-cmd-warn" class="warnbox" style="display:none">
       ⚠️ 開啟後，<b>任何能對這個 broker 發佈訊息的人</b>都能啟動或停止你的充電器。<br>
       在<b>免帳號的公開 broker</b>上這特別危險 —— 對方可以用萬用字元
       （<code>tes/+/status</code>）直接列出所有在線裝置，不需要猜你的 topic。<br>
       建議：改用需要帳號密碼的 broker、URL 用 <code>mqtts://</code> 加密，
       或關掉這個開關（狀態仍會發佈，只是不接受指令）。
     </div>
-    <div style="font-size:.78em;color:#555;margin-top:8px;line-height:1.7">
-      URL 可直接帶帳密與 TLS：<code style="color:#48f">mqtts://帳號:密碼@broker:8883</code><br>
+    <div style="font-size:12px;color:var(--t2);margin-top:8px;line-height:1.7">
+      URL 可直接帶帳密與 TLS：<code style="color:var(--ac)">mqtts://帳號:密碼@broker:8883</code><br>
       免費、需帳密的雲端 broker：EMQX Cloud Serverless（HiveMQ Cloud 的免費方案已停止新申請）。
       手機 App 的「遠端監控」精靈會幫你填好這裡。<br>
       公開 broker（如 <code>broker.emqx.io</code>）任何人都能讀取你的充電狀態，
@@ -468,19 +478,19 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       MQTT 設定變更後需重啟生效
     </div>
   </div>
-  <div id="ha-box" style="display:none;border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
-    <label class="lbl2" style="margin-bottom:8px;display:block">🏠 智慧家庭（Home Assistant） <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
+  <div id="ha-box" style="display:none"><section-title>智慧家庭（Home Assistant）<span class="beta">Beta</span></section-title>
+  <div class="card">
     <div class="chk-row">
       <input type="checkbox" id="esphome-en">
       <span>加入 Home Assistant（ESPHome）</span>
     </div>
-    <div style="font-size:.78em;color:#555;margin-top:8px;line-height:1.7">
+    <div style="font-size:12px;color:var(--t2);margin-top:8px;line-height:1.7">
       打開後，Home Assistant 會自動發現這台充電樁，加入後是一個「充電」開關：充電中是開，待機是關，也能從那裡開始和停止充電。<br>
       沒有自動出現時：設定 → 裝置與服務 → 新增整合 → ESPHome，主機填這台的 IP 位址，連接埠 6053，加密金鑰留空。
     </div>
-  </div>
-  <div style="border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
-    <label class="lbl2" style="margin-bottom:8px;display:block">⏰ 定時充電 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
+  </div></div>
+  <section-title>定時充電<span class="beta">Beta</span></section-title>
+  <div class="card">
     <div class="chk-row">
       <input type="checkbox" id="sched-en">
       <span>啟用定時充電</span>
@@ -493,44 +503,42 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
       <input type="checkbox" id="sched-stop-en">
       <span>到時自動停止充電</span>
     </div>
-    <div id="ntp-status" style="font-size:.78em;color:#555;margin-top:8px">NTP：讀取中…</div>
-    <div style="font-size:.75em;color:#444;margin-top:3px;line-height:1.5">時區 UTC+8 ∙ 隔夜窗口（如 23:00–06:00）自動支援</div>
+    <div id="ntp-status" style="font-size:12px;color:var(--t2);margin-top:8px">NTP：讀取中…</div>
+    <div style="font-size:12px;color:var(--t2);margin-top:3px;line-height:1.5">時區 UTC+8 ∙ 隔夜窗口（如 23:00–06:00）自動支援</div>
   </div>
-  <div style="border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
-    <label class="lbl2" style="margin-bottom:8px;display:block">🔌 PSU 電源設定</label>
-    <div class="chk-row" id="psu-transport-row" style="gap:16px;flex-wrap:wrap;margin-bottom:8px">
-      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input type="radio" name="psu_transport" id="pt0" value="0" onchange="updatePsuUI()" style="accent-color:#48f">
+  <section-title>PSU 電源設定</section-title>
+  <div class="card">
+    <div class="seg" id="psu-transport-row">
+      <label>
+        <input type="radio" name="psu_transport" id="pt0" value="0" onchange="updatePsuUI()">
         <span>UART（有線）</span>
       </label>
-      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input type="radio" name="psu_transport" id="pt1" value="1" onchange="updatePsuUI()" style="accent-color:#48f">
-        <span>ESP-NOW（無線）<span style="font-size:.7em;background:#553300;color:#ffa;padding:1px 4px;border-radius:3px;vertical-align:middle;margin-left:4px">Beta</span></span>
+      <label>
+        <input type="radio" name="psu_transport" id="pt1" value="1" onchange="updatePsuUI()">
+        <span>ESP-NOW（無線）<span class="beta">Beta</span></span>
       </label>
-      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-        <input type="radio" name="psu_transport" id="pt2" value="2" onchange="updatePsuUI()" style="accent-color:#48f">
-        <span>藍牙控制板<span style="font-size:.7em;background:#553300;color:#ffa;padding:1px 4px;border-radius:3px;vertical-align:middle;margin-left:4px">Beta</span></span>
+      <label>
+        <input type="radio" name="psu_transport" id="pt2" value="2" onchange="updatePsuUI()">
+        <span>藍牙控制板<span class="beta">Beta</span></span>
       </label>
     </div>
     <div id="psu-ble-panel" style="display:none">
-      <div id="ble-need-save" style="font-size:.82em;color:#db4;margin-bottom:8px">先儲存設定並重新啟動，藍牙才會開啟。</div>
+      <div id="ble-need-save" style="font-size:14px;color:var(--wn);margin-bottom:8px">先儲存設定並重新啟動，藍牙才會開啟。</div>
       <div id="ble-main" style="display:none">
-        <div id="ble-state" style="font-size:.85em;margin-bottom:4px"></div>
-        <div id="ble-read" style="font-size:.82em;color:#9ab;margin-bottom:8px;line-height:1.6"></div>
+        <div id="ble-state" style="font-size:14px;margin-bottom:4px"></div>
+        <div id="ble-read" style="font-size:14px;color:var(--t2);margin-bottom:8px;line-height:1.6"></div>
         <button class="b-scan" id="ble-scan-btn" onclick="bleAct({action:'scan'})">🔍 搜尋裝置</button>
         <button class="b-scan" id="ble-forget-btn" onclick="bleForget()">移除裝置</button>
         <div id="ble-found" style="margin-top:8px"></div>
-        <div id="ble-ctl-box" style="display:none;border-top:1px solid #222;margin-top:10px;padding-top:10px">
+        <div id="ble-ctl-box" style="display:none;border-top:1px solid var(--bd);margin-top:10px;padding-top:10px">
           <div class="lbl2" style="margin-bottom:6px">自動功率判定</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <span style="font-size:.85em">電源插的插座上限</span>
-            <input type="number" id="ble-outlet" step="1" min="0" max="63" style="width:80px" aria-label="插座電流上限"><span>A</span>
-            <span style="font-size:.85em">接 110 V 時</span>
-            <input type="number" id="ble-outlet110" step="1" min="5" max="63" placeholder="預設 16" style="width:80px" aria-label="接 110 V 時的插座電流上限"><span>A</span>
+            <label class="inl"><span>電源插的插座上限</span><input type="number" id="ble-outlet" step="1" min="0" max="63" style="width:80px" aria-label="插座電流上限"><span>A</span></label>
+            <label class="inl"><span>接 110 V 時</span><input type="number" id="ble-outlet110" step="1" min="5" max="63" placeholder="預設 16" style="width:80px" aria-label="接 110 V 時的插座電流上限"><span>A</span></label>
             <button class="b-scan" onclick="bleOutlet()">儲存</button>
           </div>
-          <div id="ble-pwr" style="font-size:.82em;color:#9ab;margin-top:6px;line-height:1.6"></div>
-          <div style="font-size:.75em;color:#888;margin:4px 0 14px;line-height:1.6">依插座是 110 V 或 220 V、插座上限和控制板的最大功率（只讀取，不會改）取最小的，充電時自動降低電流。一般插座填 15，專用迴路填 0（不限）。接 110 V 時最高 16 A；要用別的值就填「接 110 V 時」，留空是預設。</div>
+          <div id="ble-pwr" style="font-size:14px;color:var(--t2);margin-top:6px;line-height:1.6"></div>
+          <div style="font-size:12px;color:var(--t2);margin:4px 0 14px;line-height:1.6">依插座是 110 V 或 220 V、插座上限和控制板的最大功率（只讀取，不會改）取最小的，充電時自動降低電流。一般插座填 15，專用迴路填 0（不限）。接 110 V 時最高 16 A；要用別的值就填「接 110 V 時」，留空是預設。</div>
           <div class="lbl2" style="margin-bottom:6px">電源輸出開關</div>
           <button class="b-scan" onclick="blePower(true)">開啟輸出</button>
           <button class="b-scan" id="ble-off" onclick="blePower(false)">關閉輸出</button>
@@ -538,7 +546,7 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
             <input type="checkbox" id="ble-own12" onchange="bleOwn12(this)">
             <span>控制器有獨立的 12 V 供電</span>
           </div>
-          <div style="font-size:.75em;color:#888;margin:4px 0 14px;line-height:1.6">控制器的電若來自這台電源，關閉輸出會讓控制器一起斷電，也無法再從這裡打開，所以沒勾選時不能關閉。</div>
+          <div style="font-size:12px;color:var(--t2);margin:4px 0 14px;line-height:1.6">控制器的電若來自這台電源，關閉輸出會讓控制器一起斷電，也無法再從這裡打開，所以沒勾選時不能關閉。</div>
           <div class="lbl2" style="margin-bottom:6px">設定測試（先接假負載，不要接車）</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input type="number" id="ble-tv" step="0.1" style="width:90px" aria-label="測試電壓"><span>V</span>
@@ -546,155 +554,189 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
             <button class="b-scan" onclick="bleTest()">寫入</button>
             <button class="b-scan" id="ble-tend" onclick="bleAct({action:'test_end'})">結束測試</button>
           </div>
-          <div id="ble-test-st" style="font-size:.78em;color:#888;margin-top:6px;line-height:1.5">結束測試後，控制板會停在最後寫入的設定。</div>
+          <div id="ble-test-st" style="font-size:12px;color:var(--t2);margin-top:6px;line-height:1.5">結束測試後，控制板會停在最後寫入的設定。</div>
           <div class="chk-row" style="margin-top:12px">
             <input type="checkbox" id="ble-ctl" onchange="bleControl(this)">
             <span>充電時由控制器設定電壓與電流</span>
           </div>
-          <div style="font-size:.75em;color:#888;margin-top:6px;line-height:1.6">關閉時只顯示讀值，電壓電流照控制板自己的設定。開啟後的電流上限由上面的可用功率 ÷ 輸出電壓換算；沒連上或設定沒確認，就不會開始充電。<br>
+          <div style="font-size:12px;color:var(--t2);margin-top:6px;line-height:1.6">關閉時只顯示讀值，電壓電流照控制板自己的設定。開啟後的電流上限由上面的可用功率 ÷ 輸出電壓換算；沒連上或設定沒確認，就不會開始充電。<br>
             藍牙斷線後電源仍會繼續輸出：充電中斷線時，控制器會斷開主接觸器並停止充電。</div>
         </div>
-        <div id="ble-msg" style="font-size:.8em;margin-top:6px"></div>
+        <div id="ble-msg" style="font-size:14px;margin-top:6px"></div>
       </div>
     </div>
     <div id="psu-espnow-panel" style="display:none">
-      <div id="psu-pair-status" style="font-size:.82em;color:#555;margin-bottom:8px">配對狀態：讀取中…</div>
+      <div id="psu-pair-status" style="font-size:14px;color:var(--t2);margin-bottom:8px">配對狀態：讀取中…</div>
       <button class="b-scan" id="psu-pair-btn" onclick="startPsuPair()">📡 開始配對</button>
-      <div style="font-size:.75em;color:#444;margin-top:5px;line-height:1.5">按下後在 PSU 端也開始配對。兩邊會顯示同一組 6 位數配對碼，
+      <div style="font-size:12px;color:var(--t2);margin-top:5px;line-height:1.5">按下後在 PSU 端也開始配對。兩邊會顯示同一組 6 位數配對碼，
         數字相同才在兩邊按確認 —— 跟藍牙配對一樣。配對後每則無線訊息都會驗證，別人無法冒充。</div>
     </div>
-    <div style="font-size:.75em;color:#444;margin-top:6px">Transport 變更後需儲存設定並重啟生效</div>
+    <div style="font-size:12px;color:var(--t2);margin-top:6px">Transport 變更後需儲存設定並重啟生效</div>
   </div>
-  <div style="border-top:1px solid #222;margin:12px 0 10px;padding-top:12px">
-    <label class="lbl2" style="margin-bottom:8px;display:block">⚡ 自動充電 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></label>
+  <section-title>自動充電<span class="beta">Beta</span></section-title>
+  <div class="card">
     <div class="chk-row">
       <input type="checkbox" id="auto-start-en" onchange="checkAutoStart()">
       <span>插槍或 CAN 信號自動啟動充電</span>
     </div>
-    <div id="auto-start-warn" style="display:none;font-size:.75em;color:#f88;margin-top:6px;padding:5px 8px;background:#3a1010;border-radius:4px;border:1px solid #a33">⚠️ 最大電流超過 15A，自動充電已停用。請將最大電流降至 15A 以內才可使用此功能。</div>
-    <div style="font-size:.75em;color:#888;margin-top:6px;line-height:1.6">啟用後 VP 繼電器常通，偵測到 CP 插入或車端 CAN 許可時自動開始充電。<br>一般故障 10 秒後自動復歸；按下緊急停止鈕後仍需手動 Reset Fault；充電完成後須斷槍再重插才能再次觸發。</div>
+    <div id="auto-start-warn" class="warnbox" style="display:none">⚠️ 最大電流超過 15A，自動充電已停用。請將最大電流降至 15A 以內才可使用此功能。</div>
+    <div style="font-size:12px;color:var(--t2);margin-top:6px;line-height:1.6">啟用後 VP 繼電器常通，偵測到 CP 插入或車端 CAN 許可時自動開始充電。<br>一般故障 10 秒後自動復歸；按下緊急停止鈕後仍需手動 Reset Fault；充電完成後須斷槍再重插才能再次觸發。</div>
   </div>
-  <div id="msg"></div>
+</div>
 </div>
 
-<!-- 螢幕（OLED）：語言、充電動畫、螢幕保護（2026-10-17）。舊韌體沒有這幾個欄位 → 整張卡不顯示 -->
+<!-- 螢幕（OLED）：語言、充電動畫、螢幕保護（2026-10-17） -->
+<div class="page" data-p="display" hidden>
 <div class="card" id="oled-card" style="display:none">
-  <section-title>🖥 螢幕（OLED）</section-title>
   <label class="lbl2">顯示語言</label>
-  <div class="chk-row" id="oled-lang-row" style="gap:16px;flex-wrap:wrap">
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="olang" id="olang-0" value="0" style="accent-color:#48f">
+  <div class="seg" id="oled-lang-row">
+    <label>
+      <input type="radio" name="olang" id="olang-0" value="0">
       <span>中文</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="olang" id="olang-1" value="1" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="olang" id="olang-1" value="1">
       <span>English</span>
     </label>
   </div>
   <label class="lbl2">充電中動畫</label>
-  <div class="chk-row" id="oled-anim-row" style="gap:16px;flex-wrap:wrap">
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="oanim" id="oanim-0" value="0" style="accent-color:#48f">
+  <div class="seg" id="oled-anim-row">
+    <label>
+      <input type="radio" name="oanim" id="oanim-0" value="0">
       <span>電池＋箭頭</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="oanim" id="oanim-1" value="1" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="oanim" id="oanim-1" value="1">
       <span>只要電池</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="oanim" id="oanim-2" value="2" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="oanim" id="oanim-2" value="2">
       <span>只要箭頭</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="oanim" id="oanim-3" value="3" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="oanim" id="oanim-3" value="3">
       <span>關閉</span>
     </label>
   </div>
   <label class="lbl2">螢幕保護（待機多久沒人碰）</label>
-  <div class="chk-row" id="oled-ss-row" style="gap:16px;flex-wrap:wrap">
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="oss" id="oss-5" value="5" style="accent-color:#48f">
+  <div class="seg" id="oled-ss-row">
+    <label>
+      <input type="radio" name="oss" id="oss-5" value="5">
       <span>5 分鐘</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="oss" id="oss-15" value="15" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="oss" id="oss-15" value="15">
       <span>15 分鐘</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="oss" id="oss-30" value="30" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="oss" id="oss-30" value="30">
       <span>30 分鐘</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="oss" id="oss-0" value="0" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="oss" id="oss-0" value="0">
       <span>關閉</span>
     </label>
   </div>
   <div id="oled-style-wrap">
     <label class="lbl2">螢幕保護樣式</label>
-    <div class="chk-row" id="oled-style-row" style="gap:16px;flex-wrap:wrap">
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="ostyle" id="ostyle-0" value="0" style="accent-color:#48f">
+    <div class="seg" id="oled-style-row">
+    <label>
+      <input type="radio" name="ostyle" id="ostyle-0" value="0">
       <span>游泳的烏龜</span>
     </label>
-    <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-      <input type="radio" name="ostyle" id="ostyle-1" value="1" style="accent-color:#48f">
+    <label>
+      <input type="radio" name="ostyle" id="ostyle-1" value="1">
       <span>全黑</span>
     </label>
     </div>
   </div>
-  <div style="color:#666;font-size:.75em;margin-top:8px;line-height:1.6">
+  <div style="color:var(--t2);font-size:12px;margin-top:8px;line-height:1.6">
     待機時畫面每分鐘會偏移 1 像素防烙印（一律開著）。螢幕保護會顯示狀態、時間、電源電壓，每分鐘換位置；
     喚醒的那一下按鍵只會喚醒，不會開始或停止充電。故障一發生會立刻蓋過動畫與螢幕保護。
     改完按下方的「儲存」。
   </div>
 </div>
+</div>
+<div id="msg"></div>
 
-<!-- 儲存入口只有這一個。設定區塊很長，固定在底部才不用為了存檔捲到最下面；
-     原本卡片底部那顆按鈕已移除，兩個做同一件事的按鈕只會讓人猶豫按哪個。 -->
-<div id="pair-ov" role="dialog" aria-live="polite">
-  <h3 id="pair-ttl">📡 PSU 配對</h3>
-  <div class="code" id="pair-code"></div>
-  <div class="msg" id="pair-msg"></div>
-  <div class="acts" id="pair-acts">
-    <button class="yes" id="pair-yes" onclick="pairAnswer(true)">數字相同，確認</button>
-    <button class="no" onclick="pairAnswer(false)">不同／取消</button>
+<!-- 韌體與重新啟動 -->
+<div class="page" data-p="system" hidden>
+<section-title>韌體更新</section-title>
+<div class="card">
+  <div class="ver" id="fw-ver" style="margin-top:0"></div>
+  <div id="ota-msg"></div>
+  <div class="ota-prog-wrap" id="ota-pw">
+    <div class="prog-label">
+      <span>進度</span><span id="ota-pct">0%</span>
+    </div>
+    <progress class="ota-prog-bar" id="ota-pb" value="0" max="100"></progress>
+  </div>
+  <button class="b-ota" id="ota-btn" onclick="startOta()">⬆ 更新至最新韌體</button>
+  <div id="rb-wrap" style="display:none;margin-top:8px">
+    <div id="rb-msg"></div>
+    <button class="b-ota sec" id="rb-btn" onclick="rollbackFw()">↩ 回到上一版（<span id="rb-ver"></span>）</button>
   </div>
 </div>
-<div id="cfg-bar">
-  <div class="n"><span id="cfg-txt"><b id="cfg-n">0</b> 項設定未儲存</span></div>
-  <button class="b-rv" id="cfg-rv" onclick="revertCfg()">捨棄</button>
-  <button class="b-sv" id="cfg-sv" onclick="save()">💾 儲存</button>
+<section-title>手動上傳韌體 (.bin)</section-title>
+<div class="card">
+    <input type="file" id="ota-file" accept=".bin">
+    <button class="b-ota sec" id="ota-up-btn" onclick="uploadFirmware()" style="margin-top:6px">📤&nbsp;上傳韌體</button>
+  
+</div>
+<!-- 周邊裝置（2026-10-28）：/status 的 nodes -->
+<section-title>周邊裝置</section-title>
+<div class="card">
+  <div id="nodes-box" style="font-size:.9em;line-height:1.7;color:var(--tx)">沒有連線的周邊裝置</div>
+  <!-- 上傳節點的 .bin，控制器收下後轉傳（2026-10-28）。放在 nodes-box 外面：那塊每秒重畫，選好的檔案會不見 -->
+  <div id="node-up" style="display:none;margin-top:10px;border-top:1px solid var(--bd);padding-top:10px">
+    <label class="lbl2">上傳電源節點韌體 (.bin)，由控制器轉傳</label>
+    <input type="file" id="node-file" accept=".bin">
+    <button class="b-ota sec" id="node-up-btn" onclick="uploadNode()" style="margin-top:6px">📤&nbsp;上傳並更新電源節點</button>
+    <div class="ota-prog-wrap" id="node-pw">
+      <div class="prog-label"><span id="node-step">進度</span><span id="node-pct">0%</span></div>
+      <progress class="ota-prog-bar" id="node-pb" value="0" max="100"></progress>
+    </div>
+    <div id="node-msg"></div>
+  </div>
+  <div id="node-old" style="display:none;margin-top:8px;font-size:14px;color:var(--t2)">這個節點的韌體還不能從控制器更新：先用 USB 更新一次，之後就能從這裡更新</div>
+</div>
+<section-title>重新啟動</section-title>
+<div class="card">
+    <div id="reboot-msg"></div>
+    <button class="b-ota sec" id="reboot-btn" onclick="rebootDevice()" style="margin-top:0">🔁 重新啟動控制器</button>
+  
+</div>
 </div>
 
 <!-- 遠端監控 -->
+<div class="page" data-p="mqtt" hidden>
+<div class="card" id="mqtt-none">還沒有設定 MQTT。先到 <a href="#config">設定</a> 的「MQTT 遠端監控」填 Broker，儲存並重新啟動後，這裡會出現監控連結。</div>
 <div class="card" id="mqtt-card" style="display:none">
-  <section-title>📡 遠端監控 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></section-title>
-  <div style="font-size:.82em;color:#aaa;margin-bottom:10px;line-height:1.6">
+  <div style="font-size:14px;color:var(--t2);margin-bottom:10px;line-height:1.6">
     透過 MQTT 在任何網路環境即時監控充電狀態並遠端 Start / Stop
   </div>
-  <div style="background:#111;border:1px solid #1a3a1a;border-radius:6px;padding:8px 10px;margin-bottom:8px">
-    <div style="font-size:.75em;color:#555;margin-bottom:3px">Cloud PWA 連結</div>
-    <code id="mqtt-link-url" style="font-size:.78em;color:#4a9eff;word-break:break-all;display:block;min-height:1.2em"></code>
+  <div class="inbox">
+    <div style="font-size:12px;color:var(--t2);margin-bottom:3px">Cloud PWA 連結</div>
+    <code id="mqtt-link-url" style="font-size:12px;color:var(--ac);word-break:break-all;display:block;min-height:1.2em"></code>
   </div>
   <div style="display:flex;gap:6px;flex-wrap:wrap">
     <button class="b-scan" onclick="copyMqttLink()">📋 複製連結</button>
     <button class="b-scan" onclick="openMqttMonitor()">🔗 開啟監控</button>
   </div>
-  <div style="font-size:.78em;color:#555;margin-top:8px;line-height:1.6">
+  <div style="font-size:12px;color:var(--t2);margin-top:8px;line-height:1.6">
     在手機上開啟後可加入主畫面作為獨立 App
   </div>
 </div>
+</div>
 
 <!-- CAN 診斷 -->
+<div class="page" data-p="can" hidden>
 <div class="card">
-  <section-title style="cursor:pointer;user-select:none" onclick="toggleCan()">
-    🔌 CAN 診斷 <span id="can-arrow" style="float:right;font-size:.8em;color:#555">▶ 展開</span>
-  </section-title>
-  <div id="can-body" style="display:none">
-    <div style="font-size:.78em;color:#555;margin-bottom:10px">最後收到／發出的 CAN 解碼值，未接車時全為 0</div>
+  <div id="can-body">
+    <div style="font-size:12px;color:var(--t2);margin-bottom:10px">最後收到／發出的 CAN 解碼值，未接車時全為 0</div>
 
     <!-- 匯流排健康度：先看得出「有沒有在通訊」，再談個別欄位的值 -->
-    <div class="can-hdr"><span class="can-tag" style="background:#2a2214;color:#db4">BUS</span><span class="can-name">匯流排狀態</span></div>
+    <div class="can-hdr"><span class="can-tag" style="color:var(--wn)">BUS</span><span class="can-name">匯流排狀態</span></div>
     <div class="row"><span class="lbl">控制器狀態</span><span id="cbus-st" class="val">--</span></div>
     <div class="row"><span class="lbl">錯誤計數 TX/RX</span><span id="cbus-err" class="val">--</span></div>
     <div class="row"><span class="lbl">匯流排錯誤</span><span id="cbus-be" class="val">--</span></div>
@@ -729,14 +771,14 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
 
     <!-- 規範沒定義的內容（車輛辨識用） -->
     <div class="can-hdr"><span class="can-tag can-rx">← RX</span><span class="can-name">標準以外（車輛辨識）</span></div>
-    <div class="row"><span class="lbl">特徵碼</span><span id="cx-sig" class="val" style="font-family:monospace;font-size:.8em;text-align:right">--</span></div>
+    <div class="row"><span class="lbl">特徵碼</span><span id="cx-sig" class="val" style="font-family:monospace;font-size:14px;text-align:right">--</span></div>
     <div class="row"><span class="lbl">車輛標識 (0x580/581)</span><span id="cx-vid" class="val" style="word-break:break-all;text-align:right">--</span></div>
     <div class="row"><span class="lbl">協議標識 (0x582/583)</span><span id="cx-pid" class="val" style="word-break:break-all;text-align:right">--</span></div>
     <div class="row"><span class="lbl">0x500 預備位元</span><span id="cx-500" class="val">--</span></div>
     <div class="row"><span class="lbl">0x501 備用 (byte 6-7)</span><span id="cx-501" class="val">--</span></div>
     <div class="row"><span class="lbl">0x5F0 預備／備用</span><span id="cx-5f0" class="val">--</span></div>
-    <div style="font-size:.78em;color:#555;margin:6px 0 2px">原始訊框（最近一次連線，黃色＝有變動的位元組）</div>
-    <div id="cx-raw" style="font-family:monospace;font-size:.8em;line-height:1.7">--</div>
+    <div style="font-size:12px;color:var(--t2);margin:6px 0 2px">原始訊框（最近一次連線，黃色＝有變動的位元組）</div>
+    <div id="cx-raw" style="font-family:monospace;font-size:14px;line-height:1.7">--</div>
 
     <!-- 0x508 -->
     <div class="can-hdr"><span class="can-tag can-tx">TX →</span><span class="can-id">0x508</span><span class="can-name">充電樁狀態</span><span id="live-508" class="can-live">--</span></div>
@@ -762,33 +804,73 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
     <div class="row"><span class="lbl">緊急停止 (bit0)</span><span id="c5f8-b0" class="val">--</span></div>
   </div>
 </div>
+</div>
 
-<!-- 充電紀錄 -->
+<!-- 充電紀錄、電池紀錄（/battery；沒有認得的電池就不顯示） -->
+<div class="page" data-p="history" hidden>
+<section-title style="display:flex;align-items:center;justify-content:space-between"><span>充電紀錄<span class="beta">Beta</span></span><button class="b-refresh" onclick="loadHistory()">↻ 重新整理</button></section-title>
 <div class="card">
-  <section-title>📋 充電紀錄 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span> <button class="b-refresh" onclick="loadHistory()">↻ 重新整理</button></section-title>
   <div id="energy-box" style="display:none"></div>
   <div id="hist-body">
     <table class="hist-table">
       <thead><tr><th></th><th>日期</th><th>充電時間</th><th>充入</th><th>SOC</th><th>停止原因</th></tr></thead>
-      <tbody id="hist-rows"><tr><td colspan="6" style="color:#444;text-align:center;padding:12px">讀取中…</td></tr></tbody>
+      <tbody id="hist-rows"><tr><td colspan="6" style="color:var(--t2);text-align:center;padding:12px">讀取中…</td></tr></tbody>
     </table>
   </div>
-  <div style="color:#3d3d3d;font-size:.7em;margin-top:7px">有 ▸ 的列可以展開，看該次的充電曲線與詳細 Log</div>
-  <div style="color:#3d3d3d;font-size:.7em;margin-top:3px;line-height:1.5">
-    曲線與詳細 Log 存放在記憶體，<b style="color:#665">控制器一斷電就會清除</b>，
+  <div style="color:var(--t2);font-size:12px;margin-top:7px">有 ▸ 的列可以展開，看該次的充電曲線與詳細 Log</div>
+  <div style="color:var(--t2);font-size:12px;margin-top:3px;line-height:1.5">
+    曲線與詳細 Log 存放在記憶體，<b style="color:var(--t2)">控制器一斷電就會清除</b>，
     因此重開機之前的紀錄只剩上表的摘要（時長、電量、SOC、停止原因），沒有 ▸ 可以展開。
     摘要本身存在 NVS，不會消失。
   </div>
 </div>
-
-<!-- 電池紀錄（/battery）：沒有認得的電池就整張不顯示 -->
-<div class="card" id="batt-card" style="display:none">
-  <section-title>🔋 電池紀錄 <span style="font-size:.75em;background:#553300;color:#ffa;padding:1px 5px;border-radius:3px;vertical-align:middle">Beta</span></section-title>
+<div id="batt-card" style="display:none">
+<section-title>電池紀錄<span class="beta">Beta</span></section-title>
+<div class="card">
   <div id="batt-box"></div>
   <div class="en-note">
     依電池送出的編號分開記錄，看的是同一顆電池前後的變化。容量由充入 Ah 與 SOC 變化推算，充越多越準。<br>
     數值的意義是從實車資料推測的，不是公開規格，僅供參考，不影響充電。
   </div>
+</div>
+</div>
+</div>
+
+<!-- 關於：品牌、版本、作者、授權集中在這一頁，其他頁不放 -->
+<div class="page" data-p="about" hidden>
+<div class="card">
+  <div class="brand"><svg viewBox="0 0 44 30" aria-hidden="true"><g class="fl"><path d="M27 7C30 1 36 0 38 2 36 6 32 9 29 11Z"/><path d="M27 23C30 29 36 30 38 28 36 24 32 21 29 19Z"/></g><path d="M12 8C9 4 6 3 4 4 5 8 8 10 11 11ZM12 22C9 26 6 27 4 26 5 22 8 20 11 19Z"/><circle cx="38" cy="15" r="4.5"/><ellipse cx="21" cy="15" rx="13" ry="10"/><path class="sh" d="M17 10h8l4 5-4 5h-8l-4-5ZM17 10l-3-3M25 10l3-3M17 20l-3 3M25 20l3 3M29 15h4M13 15H9"/></svg><span>海龜電能<small>Turtle Power</small></span></div>
+  <div class="row"><span class="lbl">軟體版本</span><span id="ab-fw">--</span></div>
+  <div class="row"><span class="lbl">硬體</span><span id="ab-hw">--</span></div>
+  <div class="row"><span class="lbl">作者</span><span>Chris Huang</span></div>
+  <div class="row"><span class="lbl">授權</span><span>CC BY-NC-SA 4.0</span></div>
+  <div class="row net"><span class="lbl">官網</span><a href="https://a950523a.github.io/" target="_blank" rel="noopener">a950523a.github.io</a></div>
+  <div class="row net"><span class="lbl">原始碼</span><a href="https://github.com/a950523a/TES-Taiwan-Electric-Scooter-Charging-Controller" target="_blank" rel="noopener">GitHub</a></div>
+  <!-- 有簽章的出廠資料＝海龜電能出的板子；V1.1／V1.2 沒有出廠資料，認不出來，所以只提示 -->
+  <div id="ab-svc" style="display:none"><div class="hr"></div>
+    <div class="dim">這台是海龜電能出貨的機器。</div>
+    <a class="b-scan" style="display:block;text-align:center;text-decoration:none;margin:8px 0 4px" href="https://a950523a.github.io/price.html#repairPanel" target="_blank" rel="noopener">🛠 保固查詢與維修申請</a></div>
+  <div id="ab-nosvc" class="dim" style="display:none;margin-top:10px">這塊板子沒有海龜電能的出廠資料（早期的 V1.1／V1.2 都沒有）。如果是向海龜電能購買的，一樣可以<a href="https://a950523a.github.io/price.html#repairPanel" target="_blank" rel="noopener">填單申請維修</a>。</div>
+  <div id="ab-off" class="dim" style="display:none;margin-top:10px">現在連的是充電樁的熱點，手機沒有網路。充電樁和手機都連上 WiFi 後，這裡會顯示官網和維修申請的連結。</div>
+  <div class="dim" style="margin-top:10px">「海龜電能」名稱與 Logo 不在 CC BY-NC-SA 授權範圍內。</div>
+</div>
+</div>
+
+<!-- 儲存入口只有這一個。設定區塊很長，固定在底部才不用為了存檔捲到最下面；
+     原本卡片底部那顆按鈕已移除，兩個做同一件事的按鈕只會讓人猶豫按哪個。 -->
+<div id="pair-ov" role="dialog" aria-live="polite">
+  <h3 id="pair-ttl">📡 PSU 配對</h3>
+  <div class="code" id="pair-code"></div>
+  <div class="msg" id="pair-msg"></div>
+  <div class="acts" id="pair-acts">
+    <button class="yes" id="pair-yes" onclick="pairAnswer(true)">數字相同，確認</button>
+    <button class="no" onclick="pairAnswer(false)">不同／取消</button>
+  </div>
+</div>
+<div id="cfg-bar">
+  <div class="n"><span id="cfg-txt"><b id="cfg-n">0</b> 項設定未儲存</span></div>
+  <button class="b-rv" id="cfg-rv" onclick="revertCfg()">捨棄</button>
+  <button class="b-sv" id="cfg-sv" onclick="save()">💾 儲存</button>
 </div>
 
 <script>
@@ -812,11 +894,8 @@ tr.hrow.open .cr i{transform:rotate(90deg)}
   };
 })();
 
-const SL={
-  idle:'STANDBY',connecting:'CONNECTING',pre_charge:'PRE-CHARGE',
-  charging:'CHARGING',ending:'ENDING',finalizing:'FINALIZING',
-  fault:'FAULT',emergency:'EMERGENCY'
-};
+const SL={idle:'待機',connecting:'連線中',pre_charge:'預充電',charging:'充電中',
+          ending:'結束中',finalizing:'收尾中',fault:'故障',emergency:'緊急停止'};
 const SC={
   idle:'badge s-idle',connecting:'badge s-connecting',
   pre_charge:'badge s-pre_charge',charging:'badge s-charging',
@@ -937,8 +1016,8 @@ function renderNodes(list){
       ?`硬體 ${esc(n.hw)}　韌體 ${esc(n.fw||'—')}`+(n.boot?`　開機程式 ${esc(n.boot)}`:'')
       :'版本未知（節點韌體太舊，不會回報版本）';
     return `<div style="padding:4px 0"><b>${kind[n.kind]||esc(n.kind)}</b>`
-      +`<span style="color:#888">　${type[n.type]||''}　${n.link==='espnow'?'ESP-NOW':'UART'}</span>`
-      +`<br><span style="color:#aaa">${ver}</span></div>`;
+      +`<span style="color:var(--t2)">　${type[n.type]||''}　${n.link==='espnow'?'ESP-NOW':'UART'}</span>`
+      +`<br><span style="color:var(--t2)">${ver}</span></div>`;
   }).join('');
 }
 
@@ -1022,11 +1101,11 @@ async function poll(){
     if(d.psu_pair&&d.psu_pair.needs_repair){
       // 更新前的配對只存了 MAC、沒有驗證金鑰：連不上，必須重新配對
       const pps=document.getElementById('psu-pair-status');
-      if(pps){pps.textContent='配對狀態：舊版配對（沒有驗證金鑰）—— 請重新配對，PSU 韌體也要更新';pps.style.color='#f96';}
+      if(pps){pps.textContent='配對狀態：舊版配對（沒有驗證金鑰）—— 請重新配對，PSU 韌體也要更新';pps.style.color='var(--wn)';}
     }
     const b=document.getElementById('badge');
     if(d.state==='idle'&&d.fault){
-      b.textContent='FAULT STOP';
+      b.textContent='故障停止';
       b.className='badge s-fault';
     } else {
       b.textContent=SL[d.state]||d.state.toUpperCase();
@@ -1048,12 +1127,12 @@ async function poll(){
     // 藍牙控制板的電流是實際讀值，只是沒那麼準：它和用它算出來的功率、電量標「約略」，不是「預估」
     const apx=d.psu_approx?APX:'';
     document.getElementById('a').innerHTML=d.current.toFixed(1)+' A'+apx;
-    const est=d.psu_connected?apx:'<span style="color:#555;font-size:.75em"> (預估)</span>';
+    const est=d.psu_connected?apx:'<span style="color:var(--t2);font-size:12px"> (預估)</span>';
     document.getElementById('pw').innerHTML=(d.power_w||0).toFixed(1)+' W'+est;
     const eLbl=document.getElementById('ewh').previousElementSibling;
     if(eLbl)eLbl.textContent=sm===3?'已充入 / 目標':'累積電量';
     // 充入 Ah（2026-10-22）：kWh 下面一行灰色小字，不另開一列；舊韌體沒有 ah 就不顯示
-    const ahLine=(typeof d.ah==='number'&&d.ah>0)?'<br><span style="color:#777;font-size:.75em">'+fmtAh(d.ah)+'</span>':'';
+    const ahLine=(typeof d.ah==='number'&&d.ah>0)?'<br><span style="color:var(--t2);font-size:12px">'+fmtAh(d.ah)+'</span>':'';
     if(sm===3){
       // 電量模式：已充入 / 目標（kWh），跟 OLED 一樣
       document.getElementById('ewh').innerHTML=((d.energy_wh||0)/1000).toFixed(2)+' / '+(+d.stop_energy||0).toFixed(1)+' kWh'+est+ahLine;
@@ -1070,6 +1149,9 @@ async function poll(){
       document.getElementById('pb').max=100;
     }
     document.getElementById('pb').value=d.soc;
+    const tt=document.getElementById('turtle');
+    tt.style.left=Math.min(100,100*d.soc/document.getElementById('pb').max)+'%';
+    tt.classList.toggle('go',d.state==='charging');
 
     const trRow=document.getElementById('tr');
     const trLbl=trRow.querySelector('.lbl');
@@ -1110,7 +1192,7 @@ async function poll(){
       vo.style.display='block';
     }else vo.style.display='none';
 
-    const dot=d.wifi_connected?'#4d4':'#f55';
+    const dot=d.wifi_connected?'var(--ok)':'var(--bad)';
     // 熱點可能同時開著（連不上 WiFi 時自動開的）
     const txt=(d.wifi_connected?'已連線':'未連線')+(d.ap_on?' · 熱點開著':'');
     document.getElementById('ws').innerHTML=`<span class="dot" style="background:${dot}"></span>${txt}`;
@@ -1136,19 +1218,19 @@ async function poll(){
       if(pt===1){
         if(pc){
           // RSSI 三色：> -70 綠，> -80 黃，≤ -80 紅
-          pdot=rssi>-70?'#4d4':rssi>-80?'#db4':'#f55';
+          pdot=rssi>-70?'var(--ok)':rssi>-80?'var(--wn)':'var(--bad)';
           ptxt=`ESP-NOW ${rssi}dBm`;
         }else if(ph){
-          pdot='#f55';
+          pdot='var(--bad)';
           ptxt=fs>0?`ESP-NOW TxFail(${fs})`:'ESP-NOW 失連';
         }else{
-          pdot='#555';ptxt=(d.psu_pair&&d.psu_pair.needs_repair)?'ESP-NOW 需重新配對':'ESP-NOW 未配對';
+          pdot='var(--t2)';ptxt=(d.psu_pair&&d.psu_pair.needs_repair)?'ESP-NOW 需重新配對':'ESP-NOW 未配對';
         }
       }else if(pt===2){
-        pdot=pc?(rssi>-80?'#4d4':'#db4'):(ph?'#f55':'#555');
+        pdot=pc?(rssi>-80?'var(--ok)':'var(--wn)'):(ph?'var(--bad)':'var(--t2)');
         ptxt=pc?`藍牙 ${rssi}dBm`:ph?'藍牙失連':'藍牙未配對';
       }else{
-        pdot=pc?'#4d4':'#555';
+        pdot=pc?'var(--ok)':'var(--t2)';
         ptxt='UART '+(pc?'✓':'---');
       }
       psEl.innerHTML=`<span class="dot" style="background:${pdot}"></span>${ptxt}`;
@@ -1177,10 +1259,10 @@ async function poll(){
     if(ntpEl){
       if(d.ntp_synced){
         ntpEl.textContent='NTP：已同步（'+(d.local_time||'')+'）';
-        ntpEl.style.color='#4d4';
+        ntpEl.style.color='var(--ok)';
       }else{
         ntpEl.textContent='NTP：等待同步…（WiFi 連線後自動同步）';
-        ntpEl.style.color='#555';
+        ntpEl.style.color='var(--t2)';
       }
     }
 
@@ -1196,11 +1278,20 @@ async function poll(){
 
     // 韌體版本
     if(d.firmware_version)
-      document.getElementById('fw-ver').textContent='目前版本：'+d.firmware_version
-        +(d.hw_rev===undefined?'':'　硬體：'+(d.hw_known===false
-          ?'無法辨識（ID '+d.hw_id_v+' V，已用舊板分壓係數，電壓讀值不可信，請更新韌體）'
-          :d.hw_rev+(d.hw_id_mismatch
-            ?'（依出廠紀錄；AIN3 硬體 ID 讀到 '+d.hw_id_v+' V，與出廠紀錄不符，請檢查 R36／R37）':'')));
+      document.getElementById('fw-ver').textContent='目前版本：'+d.firmware_version;
+    document.getElementById('ab-fw').textContent=d.firmware_version||'--';
+    document.getElementById('ab-hw').textContent=d.hw_rev===undefined?'--':d.hw_known===false?'無法辨識':d.hw_rev||'--';
+    // 外部連結只在連上路由器時給：接熱點的手機沒有網路，點了也打不開
+    const net=!!d.wifi_connected&&location.hostname!=='192.168.4.1';
+    document.querySelectorAll('.net').forEach(e=>{e.style.display=net?'':'none';});
+    document.getElementById('ab-off').style.display=net?'none':'block';
+    document.getElementById('ab-svc').style.display=net&&d.hw_source==='factory'?'block':'none';
+    document.getElementById('ab-nosvc').style.display=net&&d.hw_source==='ain3'?'block':'none';
+    // 硬體版本有問題會影響電壓讀值，要在主頁看得到，不能只寫在「關於」
+    const hw=d.hw_known===false?'硬體版本無法辨識（ID '+d.hw_id_v+' V，已用舊板分壓係數，電壓讀值不可信，請更新韌體）'
+      :d.hw_id_mismatch?'硬體版本依出廠紀錄；AIN3 硬體 ID 讀到 '+d.hw_id_v+' V，與出廠紀錄不符，請檢查 R36／R37':'';
+    const hn=document.getElementById('hw-warn');
+    hn.textContent=hw?'⚠ '+hw:'';hn.style.display=hw?'block':'none';
 
     // OTA 狀態：線上更新、網頁上傳、App 上傳都是同一份（/status 的 ota_state／ota_source，2026-10-27），
     // OLED 顯示的也是它。舊韌體沒有 ota_state：照舊看 ota_running
@@ -1243,19 +1334,19 @@ async function poll(){
       }
     }
     // CAN 診斷（若面板展開才更新，節省 DOM 操作）
-    if(d.can&&document.getElementById('can-body').style.display!=='none'){
+    if(d.can&&PAGE==='can'){
       updateCan(d.can);
     }
   }catch(e){
     // 掉一次封包很平常：第一次失敗只說在重連，第二次才算離線
-    if(++pollFails>=2)document.getElementById('ws').innerHTML='<span class="dot" style="background:#555"></span>離線';
+    if(++pollFails>=2)document.getElementById('ws').innerHTML='<span class="dot" style="background:var(--t2)"></span>離線';
     document.getElementById('ts').textContent=pollFails>=2?'--:--:--':'重新連線中…';
     if(pendingAct&&Date.now()>pendingAct.until)clearPending();
   }
 }
 
 function flagDot(on,trueLabel,falseLabel){
-  const c=on?'#4d4':'#888';
+  const c=on?'var(--ok)':'var(--t2)';
   const t=on?trueLabel:falseLabel;
   return`<span class="dot" style="background:${c}"></span>${t}`;
 }
@@ -1287,22 +1378,22 @@ function updateCan(c){
   const bs=c.bus_state|0;
   const bsEl=document.getElementById('cbus-st');
   bsEl.textContent=BUS_STATE[bs]||'未知';
-  bsEl.style.color=(bs===1)?'#4d4':'#f55';
+  bsEl.style.color=(bs===1)?'var(--ok)':'var(--bad)';
   // TX/RX error counter ≥128 代表已進入 error passive
   const te=c.bus_tx_err|0, re=c.bus_rx_err|0;
   const eEl=document.getElementById('cbus-err');
   eEl.textContent=`${te} / ${re}`;
-  eEl.style.color=(te>=128||re>=128)?'#f55':(te||re)?'#db4':'#888';
+  eEl.style.color=(te>=128||re>=128)?'var(--bad)':(te||re)?'var(--wn)':'var(--t2)';
   // bus_err 持續上升 = 接線／終端電阻／baud rate 有問題
   const be=c.bus_err_count|0;
   const beEl=document.getElementById('cbus-be');
   beEl.textContent=be;
-  beEl.style.color=be?'#db4':'#888';
+  beEl.style.color=be?'var(--wn)':'var(--t2)';
   document.getElementById('cbus-am').textContent=`${c.bus_arb_lost|0} / ${c.bus_rx_missed|0}`;
   const tf=c.tx_fail_count|0;
   const tfEl=document.getElementById('cbus-txf');
   tfEl.textContent=tf;
-  tfEl.style.color=tf?'#f55':'#888';
+  tfEl.style.color=tf?'var(--bad)':'var(--t2)';
 
   liveRx('500',c.rx_500_count,c.rx_500_age_ms);
   liveRx('501',c.rx_501_count,c.rx_501_age_ms);
@@ -1322,7 +1413,7 @@ function updateCan(c){
   const vf=c.v500_fault||0;
   const vfn=bitNames(vf,V500_FAULT_BITS);
   document.getElementById('c500-fault').innerHTML=
-    vf ? `<span style="color:#f66">${fhex(vf)} ${vfn.join('、')||'未定義位元'}</span>`
+    vf ? `<span style="color:var(--bad)">${fhex(vf)} ${vfn.join('、')||'未定義位元'}</span>`
        : '0x00 正常';
   document.getElementById('c500-ra').textContent=(c.v500_req_current||0).toFixed(1)+' A';
   document.getElementById('c500-rv').textContent=(c.v500_req_voltage||0).toFixed(1)+' V';
@@ -1353,8 +1444,8 @@ function updateCan(c){
     set('cx-501',got?x.s501:'--');
     set('cx-5f0',got?`${fhex(x.r5f0_flags)} / ${fhex(x.s5f0_1)} / ${x.s5f0_67}`:'--');
     document.getElementById('cx-raw').innerHTML=got?fr.map(f=>{
-      const b=(f.d.match(/../g)||[]).map((h,i)=>(f.chg>>i&1)?`<span style="color:#db4">${h}</span>`:h).join(' ');
-      return `<div>${f.id}&nbsp; ${b} <span style="color:#555">×${f.n}</span></div>`;}).join(''):'--';
+      const b=(f.d.match(/../g)||[]).map((h,i)=>(f.chg>>i&1)?`<span style="color:var(--wn)">${h}</span>`:h).join(' ');
+      return `<div>${f.id}&nbsp; ${b} <span style="color:var(--t2)">×${f.n}</span></div>`;}).join(''):'--';
   }
   // 0x508
   const s8=c.c508_status||0;
@@ -1362,7 +1453,7 @@ function updateCan(c){
   const cf=c.c508_fault||0;
   const cfn=bitNames(cf,C508_FAULT_BITS);
   document.getElementById('c508-fault').innerHTML=
-    cf ? `<span style="color:#f66">${fhex(cf)} ${cfn.join('、')||'未定義位元'}</span>`
+    cf ? `<span style="color:var(--bad)">${fhex(cf)} ${cfn.join('、')||'未定義位元'}</span>`
        : '0x00 正常';
   // bit0 是「停止控制」不是「待機/準備」，極性容易讀反：1=停止中
   document.getElementById('c508-b0').innerHTML=flagDot(s8&0x01,'停止控制中','輸出運轉中');
@@ -1383,17 +1474,21 @@ function updateCan(c){
   document.getElementById('c5f8-b0').innerHTML=flagDot(f8&0x01,'緊急停止','無');
 }
 
-function toggleCan(){
-  const body=document.getElementById('can-body');
-  const arrow=document.getElementById('can-arrow');
-  if(body.style.display==='none'){
-    body.style.display='block';
-    arrow.textContent='▼ 收起';
-  }else{
-    body.style.display='none';
-    arrow.textContent='▶ 展開';
-  }
+// 分頁：網址的 #名稱決定顯示哪一頁（跟手機 App 的頁面一樣），返回鍵可用、重新整理停在同一頁
+const PAGES={config:'⚙ 設定',history:'📋 充電紀錄',display:'🖥 螢幕',can:'🔌 CAN 診斷',system:'🔄 韌體與重新啟動',mqtt:'📡 遠端監控',about:'🐢 關於'};
+let PAGE='home';
+function route(){
+  const h=location.hash.slice(1);
+  PAGE=PAGES[h]?h:'home';
+  document.querySelectorAll('.page').forEach(e=>{e.hidden=!e.dataset.p.split(' ').includes(PAGE);});
+  const sub=PAGE!=='home',pt=document.getElementById('ptitle'),bk=document.getElementById('back');
+  pt.textContent=sub?PAGES[PAGE]:'';pt.hidden=!sub;
+  document.getElementById('devname').hidden=sub;
+  bk.href=sub?'#':'/?list';bk.title=sub?'返回':'裝置列表';
+  scrollTo(0,0);
 }
+addEventListener('hashchange',route);
+route();
 
 function minToTime(m){
   m=m||0;
@@ -1497,10 +1592,10 @@ async function loadCfg(){
     if(pps){
       if(d.psu_paired){
         pps.textContent='配對狀態：已配對 MAC '+(d.psu_peer_mac||'(未知)');
-        pps.style.color='#4d4';
+        pps.style.color='var(--ok)';
       }else{
         pps.textContent='配對狀態：未配對';
-        pps.style.color='#f55';
+        pps.style.color='var(--bad)';
       }
     }
     // 讀完才建立基準 —— 在這之前 collectCfg() 讀到的是空白表單，會被誤判成大量變更
@@ -1804,7 +1899,7 @@ async function save(){
         ? '✓ 已儲存。重啟後將連線至記住的 WiFi。'
         : '✓ 已儲存。重啟後將<b>固定開啟熱點</b>，請改連 <b>'
           +document.getElementById('sta-ap-name').textContent
-          +'</b>，再開啟 <span style="color:#6a8">192.168.4.1</span>。';
+          +'</b>，再開啟 <span style="color:var(--ac)">192.168.4.1</span>。';
       cfgBarSay('✓ 已儲存 — 見下方連線方式',true);
       m.scrollIntoView({block:'center'});
     }else if(psuChanged){
@@ -2108,7 +2203,7 @@ function renderWifiNets(){
   const box=document.getElementById('wn-list');
   box.innerHTML='';
   if(!WIFI_NETS.length){
-    box.innerHTML='<div class="wn-row" style="color:#666">還沒有記住的 WiFi</div>';
+    box.innerHTML='<div class="wn-row" style="color:var(--t2)">還沒有記住的 WiFi</div>';
     return;
   }
   WIFI_NETS.forEach(ssid=>{
@@ -2124,7 +2219,7 @@ function renderWifiNets(){
     box.appendChild(row);
   });
 }
-function wifiSay(t,ok){const e=document.getElementById('wn-msg');e.style.color=ok?'#6c6':'#f66';e.textContent=t;}
+function wifiSay(t,ok){const e=document.getElementById('wn-msg');e.style.color=ok?'var(--ok)':'var(--bad)';e.textContent=t;}
 async function addWifi(){
   const ssid=document.getElementById('wn-ssid').value.trim();
   const pass=document.getElementById('wn-pass').value;
@@ -2178,12 +2273,12 @@ async function scanWifi(){
   try{
     const rs=await fetch('/wifi/scan');
     if(rs.status===409){
-      list.innerHTML='<div class="scan-item" style="color:#c90;cursor:default">充電中（PSU 走 ESP-NOW）不能掃描，充完再掃</div>';
+      list.innerHTML='<div class="scan-item" style="color:var(--wn);cursor:default">充電中（PSU 走 ESP-NOW）不能掃描，充完再掃</div>';
       list.style.display='block';btn.disabled=false;btn.textContent='🔍 掃描';return;
     }
     const nets=await rs.json();
     if(!nets.length){
-      list.innerHTML='<div class="scan-item" style="color:#666;cursor:default">未找到網路</div>';
+      list.innerHTML='<div class="scan-item" style="color:var(--t2);cursor:default">未找到網路</div>';
     }else{
       nets.forEach(n=>{
         const pct=Math.min(100,Math.max(0,(n.rssi+100)*2));
@@ -2206,7 +2301,7 @@ async function scanWifi(){
     }
     list.style.display='block';
   }catch(e){
-    list.innerHTML='<div class="scan-item" style="color:#f55;cursor:default">✗ 掃描失敗</div>';
+    list.innerHTML='<div class="scan-item" style="color:var(--bad);cursor:default">✗ 掃描失敗</div>';
     list.style.display='block';
   }
   btn.disabled=false;btn.textContent='🔍 掃描';
@@ -2245,7 +2340,7 @@ function niceMax(v){
   return (n<=1?1:n<=2?2:n<=5?5:10)*e;
 }
 
-const APX='<span style="color:#555;font-size:.75em"> (約略)</span>';
+const APX='<span style="color:var(--t2);font-size:12px"> (約略)</span>';
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 
 /* ── 曲線 ───────────────────────────────────────────────────────────────── */
@@ -2263,9 +2358,9 @@ function drawChart(box,rd,S,approx,pauses){
   // 若 Y 軸固定 0–100V，這段變化只佔面板高度的 13%，看起來會是一條直線。
   // 電流從 0 起算才看得出「有沒有在輸出」；SOC 本來就是 0–100%。
   const panels=[
-    {name:'電壓',unit:'V',col:'#4d9fff',get:s=>s[1]/10,auto:true},
-    {name:approx?'約略電流':'電流',unit:'A',col:'#ffb340',get:s=>s[2]/10},
-    {name:'SOC', unit:'%',col:'#4dd97a',get:s=>s[4],fixedMin:0,fixedMax:100}
+    {name:'電壓',unit:'V',col:'var(--c1)',get:s=>s[1]/10,auto:true},
+    {name:approx?'約略電流':'電流',unit:'A',col:'var(--c2)',get:s=>s[2]/10},
+    {name:'SOC', unit:'%',col:'var(--c3)',get:s=>s[4],fixedMin:0,fixedMax:100}
   ];
 
   const x=t=>ML+PW*t/tMax;
@@ -2292,45 +2387,45 @@ function drawChart(box,rd,S,approx,pauses){
     const span=vMax-vMin;
     const y=v=>y0+PH-PH*Math.min(Math.max(v,vMin)-vMin,span)/span;
 
-    svg+=`<rect x="${ML}" y="${y0}" width="${PW}" height="${PH}" fill="#0f0f0f" stroke="#1e1e1e"/>`;
+    svg+=`<rect x="${ML}" y="${y0}" width="${PW}" height="${PH}" style="fill:var(--bg);stroke:var(--bd)"/>`;
     bands.forEach((b,i)=>{
-      svg+=`<rect x="${b[0].toFixed(1)}" y="${y0}" width="${Math.max(2,b[1]-b[0]).toFixed(1)}" height="${PH}" fill="#fa3" opacity=".28"/>`;
-      if(pi===0)svg+=`<text x="${Math.min(b[1]+3,ML+PW-22).toFixed(1)}" y="${y0+PH-4}" fill="#fb6" font-size="10">⏸${i+1}</text>`;
+      svg+=`<rect x="${b[0].toFixed(1)}" y="${y0}" width="${Math.max(2,b[1]-b[0]).toFixed(1)}" height="${PH}" style="fill:var(--wn)" opacity=".28"/>`;
+      if(pi===0)svg+=`<text x="${Math.min(b[1]+3,ML+PW-22).toFixed(1)}" y="${y0+PH-4}" style="fill:var(--wn)" font-size="10">⏸${i+1}</text>`;
     });
     for(let g=0;g<=2;g++){
       const gv=vMin+span*g/2, gy=y(gv);
-      svg+=`<line x1="${ML}" y1="${gy.toFixed(1)}" x2="${ML+PW}" y2="${gy.toFixed(1)}" stroke="#1c1c1c"/>`
-         +`<text x="${ML-5}" y="${(gy+3).toFixed(1)}" fill="#555" font-size="9" text-anchor="end">${
+      svg+=`<line x1="${ML}" y1="${gy.toFixed(1)}" x2="${ML+PW}" y2="${gy.toFixed(1)}" style="stroke:var(--bd)"/>`
+         +`<text x="${ML-5}" y="${(gy+3).toFixed(1)}" style="fill:var(--t2)" font-size="9" text-anchor="end">${
              span>=10?gv.toFixed(0):gv.toFixed(1)}</text>`;
     }
-    svg+=`<text x="${ML+4}" y="${y0+11}" fill="${p.col}" font-size="10">${p.name} (${p.unit})</text>`;
+    svg+=`<text x="${ML+4}" y="${y0+11}" style="fill:${p.col}" font-size="10">${p.name} (${p.unit})</text>`;
 
     // 狀態轉換處畫淡淡的垂直線，方便和底下的 Log 對照
     for(let i=1;i<S.length;i++){
       if(S[i][5]!==S[i-1][5]){
         const vx=x(S[i][0]).toFixed(1);
-        svg+=`<line x1="${vx}" y1="${y0}" x2="${vx}" y2="${y0+PH}" stroke="#3a3a3a" stroke-dasharray="2 2"/>`;
+        svg+=`<line x1="${vx}" y1="${y0}" x2="${vx}" y2="${y0+PH}" style="stroke:var(--t2)" stroke-dasharray="2 2"/>`;
       }
     }
 
     svg+=`<polyline points="${S.map(s=>`${x(s[0]).toFixed(1)},${y(p.get(s)).toFixed(1)}`).join(' ')}"
-           fill="none" stroke="${p.col}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
+           fill="none" style="stroke:${p.col}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>`;
 
     // 電流面板疊上 BMS 請求電流，用來對照實際輸出跟不跟得上
     if(pi===1){
       svg+=`<polyline points="${S.map(s=>`${x(s[0]).toFixed(1)},${y(s[3]/10).toFixed(1)}`).join(' ')}"
-             fill="none" stroke="#7a5a20" stroke-width="1" stroke-dasharray="3 3"/>`;
+             fill="none" style="stroke:var(--wn)" stroke-width="1" stroke-dasharray="3 3"/>`;
     }
   });
 
   const yAxis=MT+3*PH+2*GAP;
-  svg+=`<line x1="${ML}" y1="${yAxis}" x2="${ML+PW}" y2="${yAxis}" stroke="#2a2a2a"/>`;
+  svg+=`<line x1="${ML}" y1="${yAxis}" x2="${ML+PW}" y2="${yAxis}" style="stroke:var(--bd)"/>`;
   for(let i=0;i<=4;i++){
     const t=tMax*i/4, tx=x(t);
-    svg+=`<line x1="${tx.toFixed(1)}" y1="${yAxis}" x2="${tx.toFixed(1)}" y2="${yAxis+3}" stroke="#2a2a2a"/>`
-       +`<text x="${tx.toFixed(1)}" y="${yAxis+14}" fill="#555" font-size="9" text-anchor="middle">${fmtDur(t)}</text>`;
+    svg+=`<line x1="${tx.toFixed(1)}" y1="${yAxis}" x2="${tx.toFixed(1)}" y2="${yAxis+3}" style="stroke:var(--bd)"/>`
+       +`<text x="${tx.toFixed(1)}" y="${yAxis+14}" style="fill:var(--t2)" font-size="9" text-anchor="middle">${fmtDur(t)}</text>`;
   }
-  svg+=`<line class="cross" x1="0" y1="${MT}" x2="0" y2="${yAxis}" stroke="#666" stroke-width="1" opacity="0"/>`
+  svg+=`<line class="cross" x1="0" y1="${MT}" x2="0" y2="${yAxis}" style="stroke:var(--t2)" stroke-width="1" opacity="0"/>`
      +`<rect class="hit" x="${ML}" y="${MT}" width="${PW}" height="${yAxis-MT}" fill="transparent"/></svg>`;
   box.innerHTML=svg;
 
@@ -2436,7 +2531,7 @@ async function toggleRow(sid){
     };
     paintDetail(sid);
   }catch(e){
-    inner.innerHTML='<div class="tr-empty" style="color:#f55">✗ 讀取失敗</div>';
+    inner.innerHTML='<div class="tr-empty" style="color:var(--bad)">✗ 讀取失敗</div>';
   }
 }
 
@@ -2448,7 +2543,7 @@ function paintDetail(sid){
     +`<div class="tr-chart" id="trch-${sid}"></div>`
     +`<div class="tr-rd" id="trrd-${sid}"></div>`
     +`<div class="tr-head"><span class="t">📝 詳細 Log</span>`
-    +`<input id="trf-${sid}" placeholder="過濾關鍵字…">`
+    +`<input type="text" id="trf-${sid}" placeholder="過濾關鍵字…">`
     +`<button class="tr-btn" onclick="downloadLog(${sid})">⬇ 下載</button></div>`
     +`<div class="tr-log" id="trlog-${sid}"></div>`;
   const d=TR.cache[sid];
@@ -2502,11 +2597,11 @@ async function loadEnergy(){
              +(price>0&&m.wh>0?`，約 NT$${Math.round(m.wh/1000/eff*price)}`:'');
     svg+=`<g><title>${tip}</title>`
         +`<rect x="${x.toFixed(1)}" y="${MT}" width="${w.toFixed(1)}" height="${ph}" fill="transparent"/>`
-        +(hAll-hEst>0?`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${(hAll-hEst).toFixed(1)}" fill="#3a8a4a"/>`:'')
-        +(hEst>0?`<rect x="${x.toFixed(1)}" y="${(y+hAll-hEst).toFixed(1)}" width="${w.toFixed(1)}" height="${hEst.toFixed(1)}" fill="#25452c"/>`:'')
+        +(hAll-hEst>0?`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${(hAll-hEst).toFixed(1)}" style="fill:var(--ok)"/>`:'')
+        +(hEst>0?`<rect x="${x.toFixed(1)}" y="${(y+hAll-hEst).toFixed(1)}" width="${w.toFixed(1)}" height="${hEst.toFixed(1)}" style="fill:var(--ok);opacity:.45"/>`:'')
         +`</g>`;
-    if(m.wh>0&&i===11)svg+=`<text x="${(x+w/2).toFixed(1)}" y="${(y-3).toFixed(1)}" fill="#aaa" font-size="9" text-anchor="middle">${kwh(m.wh)}</text>`;
-    svg+=`<text x="${(x+w/2).toFixed(1)}" y="${H-4}" fill="${i===11?'#aaa':'#555'}" font-size="9" text-anchor="middle">${m.mo}月</text>`;
+    if(m.wh>0&&i===11)svg+=`<text x="${(x+w/2).toFixed(1)}" y="${(y-3).toFixed(1)}" style="fill:var(--t2)" font-size="9" text-anchor="middle">${kwh(m.wh)}</text>`;
+    svg+=`<text x="${(x+w/2).toFixed(1)}" y="${H-4}" style="fill:var(--${i===11?'tx':'t2'})" font-size="9" text-anchor="middle">${m.mo}月</text>`;
   });
   svg+='</svg>';
   const notes=[];
@@ -2526,7 +2621,7 @@ function pausesHtml(r){
     const at=r.start_epoch?new Date((r.start_epoch+p.t)*1000).toLocaleTimeString(window.I18N?I18N.locale:'zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false})
                           :'+'+fmtDur(p.t*1000);
     const f=bitNames(p.fault,V500_FAULT_BITS).join('、');
-    return `<div><span style="color:#fb6">⏸ 第 ${i+1} 次停充：${at}，SOC ${p.soc}%</span><br>`
+    return `<div><span style="color:var(--wn)">⏸ 第 ${i+1} 次停充：${at}，SOC ${p.soc}%</span><br>`
       +`<span>${p.own?`原因：車子一次降很多電流，電源來不及降，充電樁先停充（車子要求 ${p.req.toFixed(1)} A，當時約 ${p.cur.toFixed(1)} A）`
         :`原因：電源降電流太慢，車子中止充電（車子要求 ${p.req.toFixed(1)} A，當時約 ${p.cur.toFixed(1)} A）`}</span><br>`
       +(f?`<span>車子回報：${f}</span><br>`:'')
@@ -2548,12 +2643,12 @@ function rowHtml(r){
     // 只有 trace、沒有 NVS 紀錄 → 沒進到 CHARGING 就結束的嘗試
     const when=r.start_epoch?fmtWhen(r.start_epoch):`開機 +${fmtDur(r.start_uptime_ms)}`;
     cells=`<td>${when}</td><td>—</td><td>—</td><td>—</td>`
-         +`<td><span style="color:#886">未完成</span></td>`;
+         +`<td><span style="color:var(--t2)">未完成</span></td>`;
   }else{
     const dur=r.duration_s>=3600
       ?`${Math.floor(r.duration_s/3600)}h ${String(Math.floor(r.duration_s%3600/60)).padStart(2,'0')}m`
       :`${String(Math.floor(r.duration_s/60)).padStart(2,'0')}:${String(r.duration_s%60).padStart(2,'0')}`;
-    const whEst=r.energy_approx?APX:r.energy_estimated?'<span style="color:#555;font-size:.75em"> (預估)</span>':'';
+    const whEst=r.energy_approx?APX:r.energy_estimated?'<span style="color:var(--t2);font-size:12px"> (預估)</span>':'';
     if(r.energy_approx)TR.approx.add(sid);
     const ri=Math.min(r.stop_reason,STOP_REASON.length-1);
     let reasonText=STOP_REASON[ri];
@@ -2567,12 +2662,12 @@ function rowHtml(r){
       reasonText=(typeof ft==='function')?ft(r.fault_ctx_a|0,0):ft;
     }
     // 開始時間：2026-10-17 之前的紀錄與一直沒對到時的那幾輪沒有（0）
-    const when=r.start_epoch?fmtWhen(r.start_epoch):'<span style="color:#444">—</span>';
+    const when=r.start_epoch?fmtWhen(r.start_epoch):'<span style="color:var(--t2)">—</span>';
     // Ah：2026-10-22 之前的紀錄沒有這個欄位，只顯示 Wh（不顯示 0 Ah）
-    const ahHist=(typeof r.ah==='number')?`<br><span style="color:#777;font-size:.75em">${fmtAh(r.ah)}</span>`:'';
+    const ahHist=(typeof r.ah==='number')?`<br><span style="color:var(--t2);font-size:12px">${fmtAh(r.ah)}</span>`:'';
     cells=`<td>${when}</td><td>${dur}</td><td>${r.energy_wh.toFixed(2)} Wh${whEst}${ahHist}</td>`
          +`<td>${r.soc_start}% → ${r.soc_end}%</td>`
-         +`<td><span class="${STOP_CLS[ri]}">${reasonText}</span>${(r.pauses||[]).length?`<br><span style="color:#fb6;font-size:.75em">途中停充 ${r.pauses.length} 次</span>`:''}</td>`;
+         +`<td><span class="${STOP_CLS[ri]}">${reasonText}</span>${(r.pauses||[]).length?`<br><span style="color:var(--wn);font-size:12px">途中停充 ${r.pauses.length} 次</span>`:''}</td>`;
   }
 
   let html=`<tr${click}${r.kind==='trace'?' class="trow-only'+(can?' hrow':'')+'"':''}>`
@@ -2603,12 +2698,12 @@ async function loadBattery(){
          +(c?`推算容量 <b>${c.cap_ah.toFixed(1)} Ah</b>${c.approx?APX:''}${pct} · `:'')
          +(b.rated_ah?`額定 ${b.rated_ah} Ah`:'額定未填')
          +` <button class="b-refresh" onclick="setRated('${esc(b.id)}',${b.rated_ah})">設定額定容量</button></span></div>`;
-    if(b.warn&1)h+='<div style="color:#fa3;font-size:.8em">⚠ 單體內阻比最早的紀錄明顯變大</div>';
-    if(b.warn&2)h+='<div style="color:#fa3;font-size:.8em">⚠ 單體壓差比最早的紀錄明顯變大</div>';
+    if(b.warn&1)h+='<div style="color:var(--wn);font-size:.8em">⚠ 單體內阻比最早的紀錄明顯變大</div>';
+    if(b.warn&2)h+='<div style="color:var(--wn);font-size:.8em">⚠ 單體壓差比最早的紀錄明顯變大</div>';
     if(!ss.length)return h+'<div class="en-note">這顆電池還沒有紀錄，充電結束後會記下第一筆</div>';
     h+='<div style="overflow-x:auto"><table class="hist-table"><thead><tr><th>日期</th><th>SOC</th><th>充入</th><th>推算容量</th><th>單體內阻</th><th>最大壓差</th><th>最高溫度</th></tr></thead><tbody>';
     h+=ss.map(s=>`<tr><td>${s.start_epoch?fmtWhen(s.start_epoch):'—'}</td><td>${s.soc0}→${s.soc1}%</td><td>${s.ah.toFixed(1)} Ah${s.approx?APX:''}</td>`
-      +`<td>${s.cap_ah?s.cap_ah.toFixed(1)+' Ah'+(s.approx?APX:s.meas?'':'<span style="color:#555"> (預估)</span>'):'—'}</td>`
+      +`<td>${s.cap_ah?s.cap_ah.toFixed(1)+' Ah'+(s.approx?APX:s.meas?'':'<span style="color:var(--t2)"> (預估)</span>'):'—'}</td>`
       +`<td>${s.r_mohm?s.r_mohm.toFixed(2)+' mΩ'+(s.approx?APX:''):'—'}</td><td>${s.dv_mv} mV</td><td>${s.temp} °C</td></tr>`).join('');
     h+='</tbody></table></div>';
     if(ss.some(s=>s.approx))h+='<div class="en-note">約略：電流是藍牙控制板的實際讀值，沒那麼準</div>';
@@ -2633,7 +2728,7 @@ async function loadHistory(){
   loadEnergy();
   loadBattery();
   const tbody=document.getElementById('hist-rows');
-  tbody.innerHTML='<tr><td colspan="6" style="color:#444;text-align:center;padding:12px">讀取中…</td></tr>';
+  tbody.innerHTML='<tr><td colspan="6" style="color:var(--t2);text-align:center;padding:12px">讀取中…</td></tr>';
   try{
     // 兩個來源一起抓：NVS 摘要 + RAM 裡還在的 trace session
     const [hist,tr]=await Promise.all([
@@ -2653,14 +2748,14 @@ async function loadHistory(){
     rows.sort((a,b)=>(b.session_id||0)-(a.session_id||0));
 
     if(!rows.length){
-      tbody.innerHTML='<tr><td colspan="6" style="color:#444;text-align:center;padding:12px">尚無紀錄</td></tr>';
+      tbody.innerHTML='<tr><td colspan="6" style="color:var(--t2);text-align:center;padding:12px">尚無紀錄</td></tr>';
       return;
     }
     TR.rows=rows;
     TR.open.clear();
     tbody.innerHTML=rows.map(rowHtml).join('');
   }catch(e){
-    tbody.innerHTML='<tr><td colspan="6" style="color:#f55;text-align:center;padding:12px">✗ 讀取失敗</td></tr>';
+    tbody.innerHTML='<tr><td colspan="6" style="color:var(--bad);text-align:center;padding:12px">✗ 讀取失敗</td></tr>';
   }
 }
 function checkAutoStart(){
@@ -2691,7 +2786,7 @@ const BLE_API_ERR={'charging — stop first':'充電中，請先停止','unplug 
   'bad password':'密碼最多 32 個字元','controller is powered by this supply':'控制器的電來自這台電源，不能關閉','outlet out of range':'插座電流要填 0（不限）或 5～63 A','device not in the scan list':'請重新搜尋裝置'};
 let bleTimer=null,bleFoundKey='';
 
-function bleMsg(t,bad){const m=document.getElementById('ble-msg');m.textContent=t;m.style.color=bad?'#f55':'#4d4';}
+function bleMsg(t,bad){const m=document.getElementById('ble-msg');m.textContent=t;m.style.color=bad?'var(--bad)':'var(--ok)';}
 
 async function blePoll(){
   clearTimeout(bleTimer);
@@ -2710,7 +2805,7 @@ function renderBle(b){
   const st=$('ble-state');
   st.textContent=(b.name?b.name+'：':'')+(BLE_ST[b.state]||'')+(b.ready?` ${b.rssi}dBm`:'')+(b.err&&b.state!==4?'（'+BLE_ERR[b.err]+'）':'');
   if(b.state===4)st.textContent+='。'+BLE_ERR[1];
-  st.style.color=b.ready?'#4d4':b.state===4?'#f55':'#db4';
+  st.style.color=b.ready?'var(--ok)':b.state===4?'var(--bad)':'var(--wn)';
   $('ble-read').textContent=(b.ready?`約略 ${b.v.toFixed(1)} V　${b.a.toFixed(2)} A　${b.temp_c.toFixed(0)} °C　${b.board}　AC ${b.in_v.toFixed(0)} V ${b.in_a.toFixed(1)} A`:'')
     +(b.set_v!==undefined?`　設定 ${b.set_v.toFixed(1)} V／${b.set_a.toFixed(1)} A`:'');
   $('ble-forget-btn').style.display=b.selected?'':'none';
@@ -2794,11 +2889,11 @@ async function startPsuPair(){
       renderPair({state:1,busy:true});
       btn.disabled=false;
     }else{
-      if(st){st.textContent='✗ '+(r.error||'配對失敗');st.style.color='#f55';}
+      if(st){st.textContent='✗ '+(r.error||'配對失敗');st.style.color='var(--bad)';}
       btn.disabled=false;
     }
   }catch(e){
-    if(st){st.textContent='✗ 連線錯誤';st.style.color='#f55';}
+    if(st){st.textContent='✗ 連線錯誤';st.style.color='var(--bad)';}
     btn.disabled=false;
   }
 }
@@ -2825,11 +2920,11 @@ function renderPair(p){
     if(p.local_ok){msg.innerHTML='已確認，等 PSU 端按確認…';acts.style.display='flex';
       document.getElementById('pair-yes').style.display='none';}
     else{msg.innerHTML='PSU 螢幕上的數字<b>完全相同</b>嗎？相同才確認；不同代表配到別台或有人攔截，請取消。<br>'
-      +'<span style="color:#667">控制器上按 START＝確認、STOP＝取消，效果一樣。</span>';
+      +'<span style="color:var(--t2)">控制器上按 START＝確認、STOP＝取消，效果一樣。</span>';
       acts.style.display='flex';document.getElementById('pair-yes').style.display='';}
   }else if(busy){
     msg.innerHTML=(st===2?'找到 PSU，交換金鑰中…':'搜尋中…請在 PSU 端開始配對。')
-      +(p.legacy?'<br><span style="color:#f96">⚠ 收到舊版 PSU 韌體的配對訊號 —— 它不支援新的安全配對，請先更新 PSU 韌體。</span>':'');
+      +(p.legacy?'<br><span style="color:var(--wn)">⚠ 收到舊版 PSU 韌體的配對訊號 —— 它不支援新的安全配對，請先更新 PSU 韌體。</span>':'');
     acts.style.display='flex';document.getElementById('pair-yes').style.display='none';
   }else if(st===4){
     ttl.textContent='✅ 配對完成';code.textContent=p.code?p.code.slice(0,3)+' '+p.code.slice(3):'';
@@ -2853,6 +2948,7 @@ async function loadMqttLink(){
       mqttMonitorUrl=d.url;
       document.getElementById('mqtt-link-url').textContent=d.url;
       document.getElementById('mqtt-card').style.display='block';
+      document.getElementById('mqtt-none').style.display='none';
     }
   }catch(e){}
 }

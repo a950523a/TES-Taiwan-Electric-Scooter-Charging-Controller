@@ -208,6 +208,19 @@
     '✓ 上傳完成，重新啟動中…': '✓ Upload done, restarting…', '✗ 上傳失敗': '✗ Upload failed',
 
     // ── 設定 ──
+    // 主頁「更多」與分頁（2026-12-29，跟 App 同一個排法）
+    '更多': 'More', '充電、WiFi、通知、MQTT、定時、PSU、自動充電': 'Charging, WiFi, notifications, MQTT, schedule, PSU, auto-start',
+    '摘要、充電曲線、詳細 Log': 'Summary, charge curve, detailed log', '🖥 螢幕': '🖥 Display', 'OLED 語言、充電動畫、螢幕保護': 'OLED language, charging animation, screensaver',
+    '匯流排與 0x500–0x5F8 解碼值': 'Bus and decoded 0x500–0x5F8', '🔄 韌體與重新啟動': '🔄 Firmware & restart', '線上更新、上傳 .bin、重新啟動': 'Online update, .bin upload, restart',
+    '電路板、腳位、ADC、PSU、系統、工作台測試': 'Board, pins, ADC, PSU, system, bench test', '網頁版監控連結': 'Link to the web monitor', '返回': 'Back', '故障停止': 'Fault stop',
+    '還沒有設定 MQTT。先到': 'MQTT is not set up yet. Go to', '的「MQTT 遠端監控」填 Broker，儲存並重新啟動後，這裡會出現監控連結。': '→ MQTT remote monitoring and enter the broker. After saving and restarting, the monitor link appears here.',
+    '🐢 關於': '🐢 About', '軟體版本、硬體、作者、授權、維修申請': 'Firmware version, hardware, author, licence, repair request', '這台是海龜電能出貨的機器。': 'This unit was made by Turtle Power.', '🛠 保固查詢與維修申請': '🛠 Warranty check and repair request',
+    '現在連的是充電樁的熱點，手機沒有網路。充電樁和手機都連上 WiFi 後，這裡會顯示官網和維修申請的連結。': 'You are on the charger hotspot, so the phone has no internet. Once the charger and the phone are both on WiFi, links to the website and the repair request appear here.',
+    '這塊板子沒有海龜電能的出廠資料（早期的 V1.1／V1.2 都沒有）。如果是向海龜電能購買的，一樣可以': 'This board has no Turtle Power factory record (early V1.1/V1.2 boards never do). If you bought it from Turtle Power, you can still', '填單申請維修': 'request a repair', '軟體版本': 'Firmware', '硬體': 'Hardware', '作者': 'Author', '授權': 'Licence', '官網': 'Website', '原始碼': 'Source code',
+    '「海龜電能」名稱與 Logo 不在 CC BY-NC-SA 授權範圍內。': 'The Turtle Power (海龜電能) name and logo are not covered by the CC BY-NC-SA licence.',
+    '海龜電能': 'Turtle Power', '裝置': 'Device', '充電': 'Charging', '月充電量換算': 'Monthly energy conversion', '電源效率（%，50–100）': 'Supply efficiency (%, 50–100)',
+    '韌體更新': 'Firmware update', '周邊裝置': 'Connected devices', '重新啟動': 'Restart', '推播通知': 'Push notifications', 'MQTT 遠端監控': 'MQTT remote monitoring',
+    '智慧家庭（Home Assistant）': 'Smart home (Home Assistant)', '定時充電': 'Scheduled charging', 'PSU 電源設定': 'PSU connection', '自動充電': 'Auto-start', '電池紀錄': 'Battery records', '充電紀錄': 'Charge history', '設定': 'Settings',
     '⚙ 設定': '⚙ Settings', '裝置名稱': 'Device name', '例如：車庫充電樁': 'e.g. Garage charger',
     '同一個 WiFi 下有多台時用來分辨。網址': 'Tells units apart on the same WiFi. The address',
     '由 MAC 產生、改名也不會變。': 'comes from the MAC and does not change when renamed.',
@@ -604,7 +617,7 @@
     b.title = lang === 'zh' ? 'English' : '中文';
     b.setAttribute('aria-label', lang === 'zh' ? 'Switch to English' : '切換成中文');
     b.style.cssText = (slot ? '' : 'position:fixed;top:8px;right:8px;z-index:9999;') +
-      'padding:2px 8px;border-radius:10px;border:1px solid #444;background:#1c1c1c;color:#bbb;' +
+      'padding:2px 8px;border-radius:10px;border:1px solid var(--bd,#444);background:var(--sel,#1c1c1c);color:var(--tx,#bbb);' +
       'font-size:12px;line-height:1.4;cursor:pointer;font-weight:normal;vertical-align:middle';
     b.onclick = function () { I18N.set(lang === 'zh' ? 'en' : 'zh'); };
     (slot || document.body).appendChild(b);

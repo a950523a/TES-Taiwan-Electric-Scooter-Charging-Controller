@@ -585,8 +585,8 @@ divider that is 38.954, so **a V1.3 board would report 92 V for a pack sitting a
   supported yet). Missing ADS1115 keeps the default too.
 
 Exposed as `adc_driver_board()`: `/status` carries `hw_rev`, `hw_known`,
-`hw_id_level`, `hw_id_v`; the web UI prints the board next to the firmware
-version (and says the voltage cannot be trusted when `hw_known` is false); the
+`hw_id_level`, `hw_id_v`; the web UI shows the board on its About page
+(and a notice on the home page that the voltage cannot be trusted when `hw_known` is false); the
 OLED settings menu has a read-only `Board: V1.3` row under `tes-<id>` (unknown
 shows `Board: ? 1.23V`). The classifier was host-tested with every level's
 worst-case voltages (two 1 % resistors, 3.3 V ±2 %) — all 13 codes classify
@@ -2090,6 +2090,21 @@ the observer — that fires the observer again and hangs the page.
 To find what is still untranslated: open the page in English (`localStorage.tes_lang='en'`) and
 walk `document.body` text nodes for CJK characters; the device name and the 中文 label are the
 only expected hits.
+
+### Layout: same pages as the App (2026-12-29, the author: the old single page was a mess)
+
+`index.html` is one file with **pages switched by the URL hash** (`route()`, `PAGES`): home (status, start/stop, 連線, 更多), `#config`,
+`#history` (with battery records), `#display`, `#can`, `#system` (OTA, node upload, restart), `#mqtt`, `#about`. A block is shown when its `.page[data-p]`
+lists the page; the browser's back key works. Order, wording, colours and sizes follow the App (`src/constants/theme.ts`, `components/ui.tsx`):
+change both together. A new card goes on the matching page, a new page needs `PAGES`, a `.page` and a line in 更多.
+- **Colours are CSS variables** in `:root`, light and dark by `prefers-color-scheme`. `hw.html` and `devices.html` carry a copy: change all three. No hex
+  colours in markup or scripts; SVG attributes cannot use `var()`, so write `style="fill:var(--ok)"`. The board drawing in `hw.html` stays dark.
+- Radio groups are `.seg` (native radios inside), switches `.chk-row`, section titles `<section-title>` above a `.card`.
+- `#msg` and `#cfg-bar` are outside the pages, so unsaved changes and errors show everywhere.
+- **About** holds version, hardware, author, licence and links (the author: not on the home page). `hw_source` `factory` (signed record) → "made by Turtle Power" and the
+  repair form; V1.1/V1.2 have no record, so they get a neutral line with the same link. Links only when `wifi_connected` and not opened at 192.168.4.1: a phone on the hotspot has no internet.
+  An unrecognised board or an ID mismatch is a notice on the **home** page (`#hw-warn`), because it makes voltage readings unreliable.
+- The turtle on the SOC bar (`#turtle`) is a drawing made for this page, not the Turtle Power logo; the logo must not go into this repo.
 
 ### Status polling and button feedback (2026-12-25)
 
