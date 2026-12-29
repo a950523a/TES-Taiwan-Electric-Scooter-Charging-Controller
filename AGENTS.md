@@ -843,8 +843,14 @@ categories plus Save & Exit / Cancel; every setting lives in a category:
 | 螢幕與燈 / Screen & light | Language, Charge anim, Screensaver, Saver style, LuxBeacon |
 | 網路 / Network | WiFi Info, AP pass, `tes-<id>` |
 | 裝置資訊 / Device info | Board, firmware version (About) — the TES's own facts only |
-| 周邊裝置 / Connected (2026-10-28) | PSU link status, node hardware revision, node firmware version string, node id (the last three from PSU-Link `INF`; an old node without `INF` shows 節點版本未知; nothing connected → only the link row). One node today; turn it into a list → one page per node when there are more |
+| 周邊裝置 / Connected (2026-10-28) | **PSU connection settings (2026-12-29, below)**, PSU link status, node hardware revision, node firmware version string, node id (the last three from PSU-Link `INF`; an old node without `INF` shows 節點版本未知; nothing connected → only the link row). One node today; turn it into a list → one page per node when there are more |
 | 維護 / Maintenance | Reset Fault, Restart |
+
+**PSU connection from the buttons (2026-12-29, the user could not change it without the web page).** Same setters and the same "not while charging" rule as the web.
+Link type (UART / ESP-NOW / Bluetooth) is applied by the top-level Save, which then reads 儲存並重新啟動 and restarts. ESP-NOW: 配對電源 opens the pairing screen.
+Bluetooth: search, pick a device, enter its password (digits only, max 8, prefilled `0000`; a password with letters needs the web page), charge control (ON takes
+two presses; a new device or password turns it off), outlet limit. The search, password and control rows act at once; the outlet limit waits for Save.
+Not on the OLED on purpose: output on/off, the 12 V setting, set-point test, removing a device. Checked only with the screen harness, not on hardware.
 
 Each page starts with `< 返回 / < Back`; **long-press SETTING inside a page also goes back**. Entering a page puts
 the cursor on its first setting; going back returns it to that category. Edits are still kept in `s_edit_*`

@@ -127,7 +127,14 @@ typedef enum {
     MENU_ITEM_BOARD,         // 硬體版本（唯讀，開機時由 AIN3 辨識）
     MENU_ITEM_ABOUT,         // 韌體版本（唯讀）
     // 周邊裝置（2026-10-28）：現在只有電源節點一個。之後節點變多時改成「列表 → 每個節點一頁」
+    MENU_ITEM_PSU_LINK,      // 電源連線方式：有線 / 無線 / 藍牙（重新啟動才生效）
     MENU_ITEM_PSU_STATUS,    // PSU 連線狀態（唯讀）
+    MENU_ITEM_PSU_PAIR,      // 無線：開始配對
+    MENU_ITEM_BLE_SCAN,      // 藍牙：搜尋控制板
+    MENU_ITEM_BLE_FOUND,     // 藍牙：搜尋到的裝置，一台一行（按下去輸入密碼）
+    MENU_ITEM_BLE_FOUND_LAST = MENU_ITEM_BLE_FOUND + PSU_BLE_FOUND_MAX - 1,
+    MENU_ITEM_BLE_CTL,       // 藍牙：充電流程可以設定它的電壓電流（開啟要按兩次）
+    MENU_ITEM_BLE_OUTLET,    // 藍牙：插座電流上限
     MENU_ITEM_NODE_HW,       // 節點硬體版本（INF；沒送 INF 顯示版本未知）
     MENU_ITEM_NODE_FW,       // 節點完整韌體版本（INF）
     MENU_ITEM_NODE_UID,      // 節點識別碼（INF）
@@ -146,6 +153,7 @@ static int         s_top_cursor, s_top_scroll;   // 回到最上層時游標回�
 typedef enum {
     MENU_MODE_NAV,    // navigating items with cursor
     MENU_MODE_EDIT,   // adjusting a value with START/STOP
+    MENU_MODE_PASS,   // 輸入藍牙控制板的密碼
 } menu_mode_t;
 
 static menu_mode_t  s_mode       = MENU_MODE_NAV;
@@ -165,12 +173,34 @@ static bool        s_edit_beacon;
 static bool        s_edit_sched_enabled;
 static bool        s_edit_auto_start;
 static uint8_t     s_edit_lang, s_edit_anim, s_edit_ss_min, s_edit_ss_style;
+static uint8_t     s_edit_psu;            // psu_transport_t
+static uint16_t    s_edit_outlet;         // 0.1 A，0 = 不限
+static uint8_t     s_psu_boot;            // 開機時的連線方式 = 現在實際在跑的
 
-// 重新啟動要按兩次：第一次只是「武裝」，3 秒內再按 SETTING 才執行；移動游標就取消。
+// 重新啟動、開啟藍牙充電控制要按兩次：第一次只是「武裝」，3 秒內再按 SETTING 才執行；移動游標就取消。
 // 選單裡捲動時一不小心按到 SETTING 不該讓機器重開。
-#define RESTART_CONFIRM_MS 3000u
-static bool     s_restart_armed;
-static uint32_t s_restart_armed_ms;
+#define ARM_CONFIRM_MS 3000u
+static int      s_armed_item;             // 0 = 沒有
+static uint32_t s_armed_ms;
+
+static bool armed(int item) { return s_armed_item == item && platform_tick_ms() - s_armed_ms < ARM_CONFIRM_MS; }
+static void arm(int item)   { s_armed_item = item; s_armed_ms = platform_tick_ms(); }
+
+// 標題列的短訊息，2.5 秒
+#define NOTE_MS 2500u
+static const char *s_note_en, *s_note_zh;
+static uint32_t    s_note_ms;
+static void note(const char *en, const char *zh) { s_note_en = en; s_note_zh = zh; s_note_ms = platform_tick_ms(); }
+
+// 藍牙：搜尋結果與密碼輸入。密碼只能輸入數字（最多 8 碼）；含英文的到網頁輸入
+#define PASS_DIGITS_MAX 8
+static psu_ble_found_t s_found[PSU_BLE_FOUND_MAX];
+static int      s_n_found;
+static bool     s_scanned;                // 這次打開選單後搜尋過
+static psu_ble_found_t s_pick;
+static char     s_pass[PASS_DIGITS_MAX + 1];
+static int      s_pass_pos;               // 0..n-1 = 數字，n 起依序是 ＋ － 連線 取消
+static bool     s_pass_edit;              // 正在改這一碼
 
 static int s_visible_items[MENU_ITEM_COUNT];
 static int s_visible_count = 0;
@@ -187,7 +217,12 @@ static void build_visible_list(void);  // forward declaration
 static void menu_open(void)
 {
     const charger_config_t *cfg = config_svc_get();
-    s_restart_armed       = false;
+    s_armed_item          = 0;
+    s_note_en             = NULL;
+    s_scanned             = false;
+    s_n_found             = 0;
+    s_edit_psu            = cfg->psu_transport;
+    s_edit_outlet         = cfg->ble_outlet_da;
     s_edit_auto_voltage   = cfg->auto_voltage;
     s_edit_voltage        = cfg->max_voltage_01v;
     s_edit_current        = cfg->max_current_01a;
@@ -234,6 +269,12 @@ static void menu_save(void)
     }
     config_svc_set_auto_start(s_edit_auto_start);
     config_svc_set_oled(s_edit_lang, s_edit_anim, s_edit_ss_min, s_edit_ss_style);
+    if (s_edit_psu != config_svc_get()->psu_transport)
+        config_svc_set_psu(s_edit_psu, NULL, config_svc_get()->psu_paired);
+    if (s_edit_outlet != config_svc_get()->ble_outlet_da) {
+        config_svc_set_ble_outlet(s_edit_outlet);
+        psu_driver_set_ble_outlet(s_edit_outlet);
+    }
     ESP_LOGI(TAG, "saved: auto_v=%d %u.%uV %u.%uA SOC=%d stop=%d stpV=%u.%u timer=%um beacon=%d",
              (int)s_edit_auto_voltage,
              s_edit_voltage / 10, s_edit_voltage % 10,
@@ -328,7 +369,34 @@ static void item_label(int item, char *buf, size_t bufsz)
             snprintf(buf, bufsz, "%s? %.2fV", b, (double)hw->id_volts);
         break;
     }
+    case MENU_ITEM_PSU_LINK:
+        snprintf(buf, bufsz, "%s%s", L("PSU link: ", ZH("連線方式: ")),
+                 s_edit_psu == PSU_TRANSPORT_ESPNOW ? L("ESP-NOW",   ZH("無線")) :
+                 s_edit_psu == PSU_TRANSPORT_BLE    ? L("Bluetooth", ZH("藍牙")) : L("UART", ZH("有線")));
+        break;
+    case MENU_ITEM_PSU_PAIR:
+        snprintf(buf, bufsz, "%s", L("Pair PSU", ZH("配對電源")));
+        break;
+    case MENU_ITEM_BLE_SCAN:
+        if (psu_ble_get().scanning)          snprintf(buf, bufsz, "%s", L("Searching...", ZH("搜尋中...")));
+        else if (s_scanned && s_n_found == 0) snprintf(buf, bufsz, "%s", L("None found, retry", ZH("沒找到,再搜尋")));
+        else                                 snprintf(buf, bufsz, "%s", L("Search Bluetooth PSU", ZH("搜尋藍牙電源")));
+        break;
+    case MENU_ITEM_BLE_CTL:
+        if (config_svc_get()->ble_control)   snprintf(buf, bufsz, "%s", L("Charge control: ON", ZH("充電控制: 開")));
+        else if (armed(MENU_ITEM_BLE_CTL))   snprintf(buf, bufsz, "%s", L("Tested? press again", ZH("測試過了?再按開啟")));
+        else                                 snprintf(buf, bufsz, "%s", L("Charge control: OFF", ZH("充電控制: 關")));
+        break;
+    case MENU_ITEM_BLE_OUTLET:
+        if (s_edit_outlet == 0)              snprintf(buf, bufsz, "%s", L("Outlet: no limit", ZH("插座上限: 不限")));
+        else if (s_edit_outlet % 10)         snprintf(buf, bufsz, "%s%u.%uA", L("Outlet: ", ZH("插座上限: ")), s_edit_outlet / 10, s_edit_outlet % 10);
+        else                                 snprintf(buf, bufsz, "%s%uA", L("Outlet: ", ZH("插座上限: ")), s_edit_outlet / 10);
+        break;
     case MENU_ITEM_PSU_STATUS: {
+        if (s_edit_psu != s_psu_boot) {      // 改了還沒重開：舊連線的狀態會讓人以為沒改到
+            snprintf(buf, bufsz, "%s", L("Save to restart & use", ZH("儲存並重開後生效")));
+            break;
+        }
         const charger_config_t *cfg = config_svc_get();
         psu_status_t pst = psu_driver_get_status();
         if (cfg->psu_transport == PSU_TRANSPORT_ESPNOW) {
@@ -406,7 +474,7 @@ static void item_label(int item, char *buf, size_t bufsz)
     case MENU_ITEM_RESTART:
         if (!restart_svc_allowed())
             snprintf(buf, bufsz, "%s", L("Restart (stop first)", ZH("重新啟動(請先停止)")));
-        else if (s_restart_armed)
+        else if (armed(MENU_ITEM_RESTART))
             snprintf(buf, bufsz, "%s", L("Restart? press again", ZH("再按一次重新啟動")));
         else
             snprintf(buf, bufsz, "%s", L("Restart", ZH("重新啟動")));
@@ -420,13 +488,17 @@ static void item_label(int item, char *buf, size_t bufsz)
         break;
     }
     case MENU_ITEM_SAVE:
-        snprintf(buf, bufsz, "%s", L("Save & Exit", ZH("儲存並離開")));
+        snprintf(buf, bufsz, "%s", s_edit_psu != s_psu_boot ? L("Save & Restart", ZH("儲存並重新啟動"))
+                                                           : L("Save & Exit", ZH("儲存並離開")));
         break;
     case MENU_ITEM_CANCEL:
         snprintf(buf, bufsz, "%s", L("Cancel", ZH("取消")));
         break;
     default:
-        snprintf(buf, bufsz, "---");
+        if (item >= MENU_ITEM_BLE_FOUND && item <= MENU_ITEM_BLE_FOUND_LAST)
+            snprintf(buf, bufsz, "+ %.17s", s_found[item - MENU_ITEM_BLE_FOUND].name);
+        else
+            snprintf(buf, bufsz, "---");
         break;
     }
 }
@@ -447,7 +519,9 @@ static bool item_is_editable(int item)
             item == MENU_ITEM_LANG          ||
             item == MENU_ITEM_CHG_ANIM      ||
             item == MENU_ITEM_SAVER         ||
-            item == MENU_ITEM_SAVER_STYLE);
+            item == MENU_ITEM_SAVER_STYLE   ||
+            item == MENU_ITEM_PSU_LINK      ||
+            item == MENU_ITEM_BLE_OUTLET);
     // MENU_ITEM_WIFI_INFO, MENU_ITEM_ABOUT are display-only
 }
 
@@ -458,9 +532,15 @@ static menu_page_t item_page(int item)
     if (item >= MENU_ITEM_LANG         && item <= MENU_ITEM_BEACON)      return MENU_PAGE_DISPLAY;
     if (item >= MENU_ITEM_WIFI_INFO    && item <= MENU_ITEM_DEVICE_ID)   return MENU_PAGE_NETWORK;
     if (item >= MENU_ITEM_BOARD        && item <= MENU_ITEM_ABOUT)       return MENU_PAGE_INFO;
-    if (item >= MENU_ITEM_PSU_STATUS   && item <= MENU_ITEM_NODE_UID)    return MENU_PAGE_NODES;
+    if (item >= MENU_ITEM_PSU_LINK     && item <= MENU_ITEM_NODE_UID)    return MENU_PAGE_NODES;
     if (item >= MENU_ITEM_RESET_FAULT  && item <= MENU_ITEM_RESTART)     return MENU_PAGE_MAINT;
     return MENU_PAGE_TOP;   // GO_*、SAVE、CANCEL（BACK 另外處理）
+}
+
+// 這種連線方式現在真的在跑，而且選單、設定都沒有要改成別的
+static bool psu_live(uint8_t t)
+{
+    return s_psu_boot == t && s_edit_psu == t && config_svc_get()->psu_transport == t;
 }
 
 static bool item_is_visible(int item)
@@ -479,6 +559,14 @@ static bool item_is_visible(int item)
         return s_edit_stop_mode == STOP_MODE_ENERGY;
     if (item == MENU_ITEM_SAVER_STYLE)
         return s_edit_ss_min != 0;
+    if (item == MENU_ITEM_PSU_PAIR)
+        return psu_live(PSU_TRANSPORT_ESPNOW);
+    if (item == MENU_ITEM_BLE_SCAN)
+        return psu_live(PSU_TRANSPORT_BLE) && psu_ble_get().running;
+    if (item >= MENU_ITEM_BLE_FOUND && item <= MENU_ITEM_BLE_FOUND_LAST)
+        return psu_live(PSU_TRANSPORT_BLE) && item - MENU_ITEM_BLE_FOUND < s_n_found;
+    if (item == MENU_ITEM_BLE_CTL || item == MENU_ITEM_BLE_OUTLET)
+        return psu_live(PSU_TRANSPORT_BLE) && config_svc_get()->ble_set;
     if (item >= MENU_ITEM_NODE_HW && item <= MENU_ITEM_NODE_UID) {   // 節點連著才有；版本只有送了 INF 才有
         psu_status_t pst = psu_driver_get_status();
         if (!pst.connected || !pst.caps_known) return false;
@@ -506,6 +594,9 @@ static void rebuild_and_fix_cursor(void)
             break;
         }
     }
+    if (s_cursor >= s_visible_count) s_cursor = s_visible_count - 1;   // 那一行不見了，而且在最後
+    if (s_scroll_top > 0 && s_scroll_top + MAX_VISIBLE_ROWS > s_visible_count)
+        s_scroll_top = s_visible_count > MAX_VISIBLE_ROWS ? s_visible_count - MAX_VISIBLE_ROWS : 0;
     if (s_cursor < s_scroll_top)
         s_scroll_top = s_cursor;
     if (s_cursor >= s_scroll_top + MAX_VISIBLE_ROWS)
@@ -608,6 +699,20 @@ static void value_step(int item, int delta)
     case MENU_ITEM_SAVER_STYLE:
         s_edit_ss_style = s_edit_ss_style == OLED_SS_DARK ? OLED_SS_TURTLE : OLED_SS_DARK;
         break;
+    case MENU_ITEM_PSU_LINK:   // 上 = 下一個，下 = 上一個
+        s_edit_psu = (uint8_t)((s_edit_psu + (delta > 0 ? 1 : 2)) % 3);
+        break;
+    case MENU_ITEM_BLE_OUTLET: {   // 5–63 A；63 再往上是「不限」，只有短按到得了（長按會連續加）
+        bool fast = delta > 1 || delta < -1;
+        if (s_edit_outlet == 0) {
+            if (delta < 0) s_edit_outlet = 630;
+            break;
+        }
+        int a = (int)s_edit_outlet / 10 + (fast ? delta / 2 : delta);
+        if (a > 63 && !fast && s_edit_outlet >= 630) { s_edit_outlet = 0; break; }
+        s_edit_outlet = (uint16_t)((a < 5 ? 5 : a > 63 ? 63 : a) * 10);
+        break;
+    }
     default:
         break;
     }
@@ -1379,6 +1484,108 @@ static bool render_bench(void)
     return true;
 }
 
+// ── 藍牙密碼輸入 ──────────────────────────────────────────────────────────────
+// 操作跟選單一樣：START／STOP 移動，SETTING 選取；選到數字後 START／STOP 改數字、SETTING 確認
+
+static void pass_open(int k)
+{
+    s_pick = s_found[k];
+    strcpy(s_pass, "0000");               // 出廠預設，跟網頁一樣預填
+    s_pass_pos  = 4 + 2;                  // 停在「連線」：沒改過密碼的直接按下去
+    s_pass_edit = false;
+    s_mode      = MENU_MODE_PASS;
+}
+
+static void pass_close(void)
+{
+    memset(s_pass, 0, sizeof s_pass);
+    s_mode = MENU_MODE_NAV;
+}
+
+static void pass_button(uint8_t evt)
+{
+    int  n  = (int)strlen(s_pass);
+    bool up = evt == EVT_BUTTON_START || evt == EVT_BUTTON_START_LONG;
+    bool dn = evt == EVT_BUTTON_STOP  || evt == EVT_BUTTON_STOP_LONG;
+    if (evt == EVT_BUTTON_SETTING_LONG) { pass_close(); return; }
+    if (s_pass_edit) {
+        if (up || dn)                       s_pass[s_pass_pos] = (char)('0' + (s_pass[s_pass_pos] - '0' + (up ? 1 : 9)) % 10);
+        else if (evt == EVT_BUTTON_SETTING) s_pass_edit = false;
+        return;
+    }
+    if (up || dn) {
+        int p = s_pass_pos + (up ? -1 : 1);
+        if (p >= 0 && p < n + 4) s_pass_pos = p;
+        return;
+    }
+    if (evt != EVT_BUTTON_SETTING) return;
+    if (s_pass_pos < n) { s_pass_edit = true; return; }
+    switch (s_pass_pos - n) {
+    case 0:                               // ＋：多一碼，游標留在 ＋
+        if (n < PASS_DIGITS_MAX) { s_pass[n] = '0'; s_pass[n + 1] = '\0'; s_pass_pos++; }
+        break;
+    case 1:                               // －：少一碼（可以到空白：有些控制板沒有密碼）
+        if (n > 0) { s_pass[n - 1] = '\0'; s_pass_pos--; }
+        break;
+    case 2:
+        if (!restart_svc_allowed()) { note("STOP CHARGE 1st", ZH("充電中,請先停止")); break; }
+        if (config_svc_set_ble(s_pick.addr, s_pick.name, s_pass) != ESP_OK) { note("SAVE FAILED", ZH("儲存失敗")); break; }
+        psu_driver_set_ble_control(false);   // 換裝置、換密碼都要重新打開控制（跟網頁相同）
+        psu_ble_select(s_pick.addr, s_pass);
+        pass_close();
+        s_n_found = 0;
+        s_scanned = false;
+        s_cursor  = 2;                    // 連線狀態那一行
+        s_scroll_top = 0;
+        break;
+    default:
+        pass_close();
+        break;
+    }
+}
+
+static void pass_cell(int x, int y, int w, bool sel, const char *t)
+{
+    if (sel) {
+        display_driver_draw_box(x, y, w, 13);
+        display_driver_set_color(0);
+    }
+    display_driver_draw_utf8(x + 2, y + 10, t);
+    display_driver_set_color(1);
+}
+
+static void render_pass(void)
+{
+    char buf[20];
+    int  n = (int)strlen(s_pass);
+    display_driver_clear();
+    display_driver_set_color(1);
+    bool noted = s_note_en && platform_tick_ms() - s_note_ms < NOTE_MS;
+    if (noted) header(s_note_en, s_note_zh);
+    else       header(s_pass_edit ? "< EDIT DIGIT >" : "BT PASSWORD", s_pass_edit ? ZH("< 調整數字 >") : ZH("控制板密碼"));
+    display_driver_font_small();
+    snprintf(buf, sizeof buf, "%.18s", s_pick.name);
+    display_driver_draw_utf8(0, 26, buf);
+    display_driver_font_medium();
+    for (int i = 0; i < n + 2; i++) {
+        char c[2] = { i < n ? s_pass[i] : i == n ? '+' : '-', 0 };
+        pass_cell(i * 11 + (i >= n ? 6 : 0), 32, 10, i == s_pass_pos, c);
+    }
+    if (s_pass_edit) display_driver_draw_hline(s_pass_pos * 11, 46, 10);
+    if (lang_zh()) display_driver_font_zh();
+    pass_cell(0,  50, lang_zh() ? 28 : 46, s_pass_pos == n + 2, L("Connect", ZH("連線")));
+    pass_cell(64, 50, lang_zh() ? 28 : 40, s_pass_pos == n + 3, L("Cancel",  ZH("取消")));
+    display_driver_flush();
+}
+
+// 藍牙搜尋結果、節點資訊會自己出現或消失：停在這一頁時每次重畫前更新清單
+static void nodes_refresh(void)
+{
+    if (s_page != MENU_PAGE_NODES || s_mode != MENU_MODE_NAV) return;
+    s_n_found = s_scanned ? psu_ble_found(s_found, PSU_BLE_FOUND_MAX) : 0;
+    rebuild_and_fix_cursor();
+}
+
 // ── Menu screen render ────────────────────────────────────────────────────────
 
 static void render_menu(void)
@@ -1388,7 +1595,8 @@ static void render_menu(void)
     display_driver_set_color(1);
 
     // Header（英文粗體 7 px 寬，一行 18 字放不下「SETTINGS > …」，所以分類只寫分類名）
-    if (s_mode == MENU_MODE_EDIT) header("< EDIT VALUE >", ZH("< 調整數值 >"));
+    if (s_note_en && platform_tick_ms() - s_note_ms < NOTE_MS) header(s_note_en, s_note_zh);
+    else if (s_mode == MENU_MODE_EDIT) header("< EDIT VALUE >", ZH("< 調整數值 >"));
     else switch (s_page) {
     case MENU_PAGE_CHARGE:  header("CHARGING",   ZH("設定 > 充電"));     break;
     case MENU_PAGE_AUTO:    header("AUTOMATION", ZH("設定 > 自動化"));   break;
@@ -1408,7 +1616,7 @@ static void render_menu(void)
         int item = s_visible_items[vis];
 
         int box_y  = HEADER_H + row * ROW_H;
-        int text_y = box_y + (zh ? 10 : ROW_TEXT_OFS);
+        int text_y = box_y + (zh ? 10 : 9);
         bool selected = (vis == s_cursor);
 
         item_label(item, buf, sizeof(buf));
@@ -1439,7 +1647,7 @@ static void render_menu(void)
 // 換頁：進分類時記住最上層的游標，回來時放回原本那個分類上
 static void go_page(menu_page_t page)
 {
-    s_restart_armed = false;
+    s_armed_item = 0;
     if (s_page == MENU_PAGE_TOP) {
         s_top_cursor = s_cursor;
         s_top_scroll = s_scroll_top;
@@ -1461,6 +1669,7 @@ void display_svc_init(void)
 {
     s_screen    = DISP_SCREEN_STATUS;
     g_menu_open = false;
+    s_psu_boot  = config_svc_get()->psu_transport;
     ESP_LOGI(TAG, "init");
 }
 
@@ -1487,10 +1696,13 @@ void display_svc_button(uint8_t evt)
     }
 
     // ── In MENU screen ────────────────────────────────────────────────────────
+    if (psu_driver_is_pairing()) return;   // 配對畫面蓋著選單，看不到按了什麼
+    s_note_en = NULL;
+    if (s_mode == MENU_MODE_PASS) { pass_button(evt); return; }
     if (s_mode == MENU_MODE_NAV) {
         switch (evt) {
         case EVT_BUTTON_START:   // scroll UP
-            s_restart_armed = false;
+            s_armed_item = 0;
             if (s_cursor > 0) {
                 s_cursor--;
                 if (s_cursor < s_scroll_top)
@@ -1499,7 +1711,7 @@ void display_svc_button(uint8_t evt)
             break;
 
         case EVT_BUTTON_STOP:    // scroll DOWN
-            s_restart_armed = false;
+            s_armed_item = 0;
             if (s_cursor < s_visible_count - 1) {
                 s_cursor++;
                 if (s_cursor >= s_scroll_top + MAX_VISIBLE_ROWS)
@@ -1519,19 +1731,43 @@ void display_svc_button(uint8_t evt)
                 } else if (actual >= MENU_ITEM_GO_CHARGE && actual <= MENU_ITEM_GO_MAINT) {   // GO_* 與頁面同順序
                     go_page((menu_page_t)(MENU_PAGE_CHARGE + (actual - MENU_ITEM_GO_CHARGE)));
                 } else if (actual == MENU_ITEM_SAVE) {
+                    const charger_config_t *cfg = config_svc_get();
+                    if ((s_edit_psu != cfg->psu_transport || s_edit_outlet != cfg->ble_outlet_da) && !restart_svc_allowed()) {
+                        note("STOP CHARGE 1st", ZH("充電中,請先停止"));   // 打開選單之後才開始充電：什麼都還沒存
+                        break;
+                    }
                     menu_save();
                     menu_close();
+                    if (s_edit_psu != s_psu_boot) restart_svc_request(500, "oled");
+                } else if (actual >= MENU_ITEM_PSU_LINK && actual <= MENU_ITEM_BLE_OUTLET && actual != MENU_ITEM_PSU_STATUS &&
+                           !restart_svc_allowed()) {
+                    note("STOP CHARGE 1st", ZH("充電中,請先停止"));
+                } else if (actual == MENU_ITEM_PSU_PAIR) {
+                    psu_driver_start_pairing(NULL);
+                } else if (actual == MENU_ITEM_BLE_SCAN) {
+                    if (!psu_ble_get().scanning) psu_ble_scan();
+                    s_scanned = true;
+                    s_n_found = 0;
+                } else if (actual >= MENU_ITEM_BLE_FOUND && actual <= MENU_ITEM_BLE_FOUND_LAST) {
+                    pass_open(actual - MENU_ITEM_BLE_FOUND);
+                } else if (actual == MENU_ITEM_BLE_CTL) {
+                    bool on = !config_svc_get()->ble_control;
+                    if (on && !armed(actual)) {
+                        arm(actual);
+                    } else {
+                        s_armed_item = 0;
+                        if (config_svc_set_ble_control(on) == ESP_OK) psu_driver_set_ble_control(on);
+                        else note("SAVE FAILED", ZH("儲存失敗"));
+                    }
                 } else if (actual == MENU_ITEM_CANCEL) {
                     menu_close();
                 } else if (actual == MENU_ITEM_RESTART) {
-                    uint32_t now = platform_tick_ms();
-                    if (s_restart_armed && now - s_restart_armed_ms < RESTART_CONFIRM_MS) {
+                    if (armed(actual)) {
                         // 未儲存的設定變更會被丟掉 —— 和 Cancel 一樣
                         if (restart_svc_request(500, "oled")) menu_close();
-                        s_restart_armed = false;
+                        s_armed_item = 0;
                     } else if (restart_svc_allowed()) {
-                        s_restart_armed    = true;
-                        s_restart_armed_ms = now;
+                        arm(actual);
                     }
                 } else if (actual == MENU_ITEM_RESET_FAULT) {
                     uint8_t evt = (uint8_t)EVT_FAULT_CLEAR;
@@ -1601,9 +1837,6 @@ void display_svc_tick(void)
         display_driver_flush();
         return;
     }
-    if (s_restart_armed && platform_tick_ms() - s_restart_armed_ms >= RESTART_CONFIRM_MS) {
-        s_restart_armed = false;   // 逾時沒按第二次，標籤變回 Restart
-    }
 
     uint32_t now = platform_tick_ms();
 
@@ -1652,6 +1885,8 @@ void display_svc_tick(void)
     if (render_pair()) return;   // 配對中蓋過選單：按鈕此時是確認／取消
 
     if (s_screen == DISP_SCREEN_MENU) {
+        if (s_mode == MENU_MODE_PASS) { render_pass(); return; }
+        nodes_refresh();
         render_menu();
         return;
     }
