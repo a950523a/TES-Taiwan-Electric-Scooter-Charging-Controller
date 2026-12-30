@@ -566,6 +566,7 @@ void task_tes_sm(void *arg)
         const uint32_t seg_s = snap.elapsed_seconds;     // 這一段的秒數
         if (s_session_active && snap.state == TES_STATE_CHARGING) snap.elapsed_seconds += s_session_end_sec;
         if (snap.soc) s_last_soc = snap.soc;
+        snap.soc = slow_retry_show_soc(&s_retry, snap.soc, s_last_soc);   // 等續充時不要顯示 0%
         snap.energy_wh     = s_session_active ? s_session_energy_wh : 0.0f;
         g_session_ah       = s_session_active ? s_session_ah : 0.0f;
         snap.psu_connected = psu.connected;

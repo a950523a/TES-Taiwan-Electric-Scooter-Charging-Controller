@@ -958,6 +958,8 @@ connect, one task owns the link state), `poll_ble()` in `psu_driver.c` (maps it 
     contactor bit. With this supply ENDING used to wait ≤ 4 s for the current, which reversed the order: the board only starts to lower the current after ~2 s, while the vehicle
     opened at ~0.7 s (output voltage jumps; seen at 53, 54 and 33 A) and ours at 3.3–4 s. ENDING now opens our relay within 20 ms for `psu_slow_link`, under load.
     Expected to be easy on the contacts because the board's voltage limit is only a few volts above the battery, but not measured. On a vehicle (2026-12-28, pause at SOC 80 %, 54 A flowing): ours opened 10 ms after the stop; 0x500 still said the vehicle contactor was closed at 190 ms. Charging again after 14 s. Same at SOC 95 % (33 A) and at the end of the charge: 9-10 ms.
+  - **SOC during a pause (author, 2026-12-30):** the vehicle data is cleared when the contactors open, so `slow_retry_show_soc()` keeps the last SOC in the snapshot
+    (web, MQTT, App) until the resumed charge ends; a cancel shows 0 again. The web turtle naps in its shell while waiting (`#turtle.nap`), same as the App.
   - **OLED during a pause (author, 2026-12-28: the screen did not show what the charger was doing).** `display_svc.c` `render_resume()` reads `g_slow_retry`: title
     暫停調整電流 / ADJUSTING, old -> new current, then stopping / countdown / waiting for the supply; afterwards 自動續充 / RESUMING through the handshake. It takes priority over
     standby and over a fault that is about to be resumed, and the LED stays "charging". While charging with this supply the title says 等電源出力, 電流上升中 or 電流下降中 (≥ 1 A in 1.5 s).

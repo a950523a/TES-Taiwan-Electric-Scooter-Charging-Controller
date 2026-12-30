@@ -140,6 +140,15 @@ int main(void)
     i.req_01a = 330; run(TES_STATE_CHARGING, 10); i.req_01a = 543; run(TES_STATE_CHARGING, 300); OK(!r.pause);
     fresh(); i.limit_01a = 580; i.slow_supply = false; i.current_a = 54; i.req_01a = 543; run(TES_STATE_CHARGING, 300);   // 一般電源不受影響
     i.req_01a = 330; run(TES_STATE_CHARGING, 300); OK(!r.pause && !r.own);
+    // 畫面的 SOC：等續充、重新握手都沿用停充前的值，取消或充完才歸零
+#define SOC(now) slow_retry_show_soc(&r, (now), 80)
+    fresh(); OK(SOC(0) == 0); charge_abort(330, 51, 0x09); OK(SOC(0) == 80);
+    run(TES_STATE_IDLE, 300); OK(SOC(0) == 80 && SOC(81) == 81);
+    OK(run(TES_STATE_IDLE, 1100) == 1 && SOC(0) == 80); run(TES_STATE_PARAM_EXCHANGE, 50); OK(SOC(0) == 80);
+    run(TES_STATE_PRE_CHARGE, 50); i.current_a = 33; run(TES_STATE_CHARGING, 50); OK(SOC(0) == 80);
+    i.stop_reason = STOP_REASON_USER; run(TES_STATE_ENDING, 10); run(TES_STATE_IDLE, 1); OK(SOC(0) == 0);
+    fresh(); charge_abort(330, 51, 0x09); run(TES_STATE_IDLE, 100); i.cancel = true; run(TES_STATE_IDLE, 1); i.cancel = false; OK(SOC(0) == 0);
+    fresh(); charge_abort(330, 51, 0x09); run(TES_STATE_EMERGENCY, 1); OK(SOC(0) == 0);
     with_sm(false); with_sm(true);
     printf("slow_retry: %d checks passed\n", n);
     return 0;

@@ -58,3 +58,6 @@ bool slow_retry_session_open(const slow_retry_t *r, tes_state_t state);
 
 // 還有幾秒續充；0 = 沒有在等
 uint8_t slow_retry_wait_s(const slow_retry_t *r, uint32_t tick_ms);
+
+// 給畫面看的 SOC：停充後車子的資料會被清成 0，等續充和重新握手時沿用停充前的值；取消或結束才歸零
+uint8_t slow_retry_show_soc(const slow_retry_t *r, uint8_t soc, uint8_t last_soc);

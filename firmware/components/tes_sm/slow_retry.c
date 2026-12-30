@@ -102,3 +102,9 @@ uint8_t slow_retry_wait_s(const slow_retry_t *r, uint32_t tick_ms)
     uint32_t t = r->waiting ? tick_ms - r->wait_ms : 0;
     return t >= SLOW_RETRY_WAIT_MS ? 1u : (uint8_t)((SLOW_RETRY_WAIT_MS - t + 999u) / 1000u);
 }
+
+uint8_t slow_retry_show_soc(const slow_retry_t *r, uint8_t soc, uint8_t last_soc)
+{
+    // cap 從決定續充那一拍留到那次充電結束；取消、放棄、急停時清成 0
+    return soc == 0 && r->cap_01a ? last_soc : soc;
+}
